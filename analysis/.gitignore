@@ -1,0 +1,14 @@
+# never share these
+sciebo_sync.ini
+# local data and results
+data/
+its.duckdb
+its.duckdb.wal
+health/
+en50160_out/
+update.log
+__pycache__/
+*.part
+.sciebo_sync_state.json
+# per-person Python environment (never share)
+.venv/

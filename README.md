@@ -18,7 +18,7 @@ We record five Janitza UMG 800 meters on the campus every second, evaluate the p
 | Folder | What | Status |
 |---|---|---|
 | [`collector/`](collector/) | **Common collector** for all three case-study teams: reads the five released meters (1 s / 10 s / 60 s), one database per day, hourly sciebo upload, `extract.py` for CSV | v1.0.3, running on the lab PC since 30 Nov 2026 |
-| `analysis/` | Ingest into DuckDB, data health report, weekly EN 50160 evaluation | Written by a teammate, who will add it himself |
+| [`analysis/`](analysis/) | Ingest into DuckDB, data health report, weekly EN 50160 evaluation. Setup: [`analysis/README.md`](analysis/README.md) (own `.venv`, exact versions in `requirements-lock.txt`) | v0.3, tested on Windows 11 / Python 3.13 on 30 Nov 2026 |
 | [`nilm/`](nilm/) | Public NILM data (PLAID, BLOND): download, features, load types | Ready; own labelled data follows |
 | [`docs/`](docs/) | [Project status](docs/STATUS.md), [lab PC runbook](docs/LAB_PC_RUNBOOK.md) | Kept up to date |
 | `dashboard/` | Python Dash dashboard on the DuckDB tables | Next step |

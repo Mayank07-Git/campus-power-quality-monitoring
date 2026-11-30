@@ -1,0 +1,16 @@
+# OPTIONAL: settings for ingest\sciebo_sync.py (download from sciebo without the desktop client).
+# Copy this file to sciebo_sync.ini (same folder) and fill it in. sciebo_sync.ini stays on YOUR
+# laptop: never send it, never put it in a zip or in git.
+
+[sciebo]
+# Your own WebDAV address of the folder "Lab Data for power quality".
+# Find the start in sciebo (web) -> Settings (bottom left) -> WebDAV, then add the folder path
+# as you see it in YOUR sciebo. Spaces as %20, @ as %40. Example form:
+url = https://th-koeln.sciebo.de/remote.php/dav/files/<your-sciebo-id>%40th-koeln.de/Group%203/Lab%20Data%20for%20power%20quality
+# your own sciebo ID (login name)
+user = <your-sciebo-id>@th-koeln.de
+# your own APP password (sciebo -> Settings -> Security). Leave empty to be asked each time;
+# scheduled runs need it here or in the environment variable SCIEBO_APP_PASSWORD.
+app_password =
+# local folder for the downloaded day files (update.bat passes its own SRC instead)
+dest = data

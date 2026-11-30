@@ -1,0 +1,8 @@
+# Exact versions every team member installs (tested on Windows 11, Python 3.13.7, 30 Nov 2026).
+# Install:  .venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+# To upgrade: change versions here, run all tests in tests\, then share the new file with the team.
+duckdb==2.0.1
+numpy==2.5.5
+pandas==3.1.1
+python-dateutil==4.0.0
+tzdata==2026.6

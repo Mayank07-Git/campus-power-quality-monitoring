@@ -1,0 +1,42 @@
+<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<title>Data health report</title>
+<style>
+:root { --bg:#fff; --fg:#1d232a; --mute:#5f6b76; --line:#dde2e7; --good:#d7f0dc; --warn:#fbeec6; --bad:#f7d3cf; --na:#eef0f2; }
+@media (prefers-color-scheme: dark) { :root { --bg:#15191d; --fg:#e6e9ec; --mute:#9aa5af; --line:#2c333a; --good:#1f4029; --warn:#4a3f17; --bad:#4d2320; --na:#22282e; } }
+body { background:var(--bg); color:var(--fg); font:14px/1.45 system-ui, sans-serif; margin:0 auto; max-width:1100px; padding:24px 16px; }
+h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:17px; margin:28px 0 8px; }
+.mute, .none { color:var(--mute); }
+table { border-collapse:collapse; margin:6px 0 12px; display:block; overflow-x:auto; }
+th, td { border:1px solid var(--line); padding:4px 8px; text-align:left; white-space:nowrap; }
+.grid td { text-align:center; min-width:72px; } .grid small { display:block; color:var(--mute); font-size:11px; }
+.good { background:var(--good); } .warn { background:var(--warn); } .bad { background:var(--bad); } .na { background:var(--na); }
+ul { padding-left:20px; }
+</style></head><body>
+<h1>Data health report</h1>
+<p class=mute>ITS Case Study 1, five Janitza meters. Made 28.11.2026 23:45 (Berlin) from the DuckDB file. Days are UTC days (one day file each, starting 01:00 Berlin in winter).</p>
+<ul><li>1 day file(s), 28.11. to 28.11.2026.</li><li>0 offline event(s).</li><li>0 gap(s) above the thresholds (fast 5 s, slow 30 s, harmonics 180 s).</li><li>Lowest completeness while running: R2115 fast on 28.11. with 96.7 %.</li><li>Old v1.0.2 harmonic names were found and renamed on 28.11.</li><li>Collector version(s): 1.0.2.</li></ul>
+
+<h2>Completeness of the 1 s values (fast)</h2>
+<p class=mute>Big number: share of seconds present while the collector was running that day. Small number: share of a full day. Green ≥ 99%, yellow ≥ 95%, red below.</p>
+<table class=grid><tr><th>meter</th><th>Sat 28.11.</th></tr><tr><th>R2115</th><td class=warn title='76,429 of 79,065 while running; 88.5 % of a full day'>96.7 %<small>88 % day</small></td></tr><tr><th>R2239</th><td class=warn title='77,705 of 79,065 while running; 89.9 % of a full day'>98.3 %<small>90 % day</small></td></tr><tr><th>R3105</th><td class=warn title='77,722 of 79,065 while running; 90.0 % of a full day'>98.3 %<small>90 % day</small></td></tr><tr><th>R3214</th><td class=warn title='77,522 of 79,065 while running; 89.7 % of a full day'>98.0 %<small>90 % day</small></td></tr><tr><th>R3236</th><td class=warn title='77,736 of 79,065 while running; 90.0 % of a full day'>98.3 %<small>90 % day</small></td></tr></table>
+<h2>Completeness of the 10 s values (slow)</h2>
+<table class=grid><tr><th>meter</th><th>Sat 28.11.</th></tr><tr><th>R2115</th><td class=good title='7,907 of 7,907 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R2239</th><td class=good title='7,907 of 7,907 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R3105</th><td class=good title='7,907 of 7,907 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R3214</th><td class=good title='7,907 of 7,907 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R3236</th><td class=good title='7,907 of 7,907 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr></table>
+<h2>Completeness of the harmonics (60 s)</h2>
+<table class=grid><tr><th>meter</th><th>Sat 28.11.</th></tr><tr><th>R2115</th><td class=good title='1,318 of 1,318 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R2239</th><td class=good title='1,318 of 1,318 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R3105</th><td class=good title='1,318 of 1,318 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R3214</th><td class=good title='1,318 of 1,318 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr><tr><th>R3236</th><td class=good title='1,318 of 1,318 while running; 91.5 % of a full day'>100.0 %<small>92 % day</small></td></tr></table>
+
+<h2>Outages (offline events)</h2>
+<p class=none>None.</p>
+
+<h2>Gaps in the data</h2>
+<p class=mute>Holes in each meter's own series, at least 5 s (fast), 30 s (slow), 180 s (harmonics). Shorter gaps are counted below.</p>
+<p class=none>None.</p>
+<h2>Small gaps per day</h2>
+<table><tr><th>day_utc</th><th>meter_id</th><th>plan</th><th>small_gaps</th><th>small_gap_missing_s</th></tr><tr><td>2026-11-28</td><td>R2115</td><td>fast</td><td>1318</td><td>2636.0</td></tr><tr><td>2026-11-28</td><td>R2239</td><td>fast</td><td>1318</td><td>1360.0</td></tr><tr><td>2026-11-28</td><td>R3105</td><td>fast</td><td>1318</td><td>1342.0</td></tr><tr><td>2026-11-28</td><td>R3214</td><td>fast</td><td>1318</td><td>1542.0</td></tr><tr><td>2026-11-28</td><td>R3236</td><td>fast</td><td>1318</td><td>1328.0</td></tr></table>
+
+<h2>Status events per day</h2>
+<table><tr><th>file_day</th><th>event</th><th>n</th><th>meters</th></tr><tr><td>2026-11-28</td><td>uploaded</td><td>22</td><td>1</td></tr></table>
+<h2>Day files loaded</h2>
+<table><tr><th>file_day</th><th>file_name</th><th>size_mb</th><th>collector_versions</th><th>old_harmonic_names</th><th>plans_loaded</th><th>readings</th><th>rows_raw</th><th>rows_agg</th><th>rows_status</th><th>ts_min</th><th>ts_max</th><th>ingested_at</th></tr><tr><td>2026-11-28</td><td>common_2026-11-28.db</td><td>148.1</td><td>1.0.2</td><td>True</td><td>all</td><td>433240</td><td>16006981</td><td>570535</td><td>22</td><td>2026-11-28</td><td>2026-11-28 21:57:44.001000</td><td>2026-11-28 22:45:17</td></tr></table>
+<p class=mute>CSV versions of every table are next to this file.</p>
+</body></html>
