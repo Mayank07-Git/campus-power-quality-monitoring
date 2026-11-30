@@ -1,0 +1,15 @@
+# TEMPLATE ONLY - the collector never reads this file. Copy it to sciebo.ini (same folder) and fill in your values. sciebo.ini stays ONLY on the lab PC.
+# url: WebDAV address of the shared folder. Pattern:
+#   https://th-koeln.sciebo.de/remote.php/dav/files/<campusID>%40th-koeln.de/Power%20Quality%20-group%203-2026_27%20winter/Lab%20Data%20for%20power%20quality
+#   (sciebo web page: Files > Settings (bottom left) > WebDAV shows the first part.)
+#   %20 = space, %40 = @. Use the WebDAV address exactly as sciebo shows it, then add the folder.
+# user: the Campus-ID of the account that owns the folder.
+# app_password: sciebo > Settings > Security > "Create new app password", name it "lab collector".
+#   Never use your normal password here.
+[sciebo]
+enabled = yes
+url = https://th-koeln.sciebo.de/remote.php/dav/files/CAMPUSID%40th-koeln.de/Power%20Quality%20-group%203-2026_27%20winter/Lab%20Data%20for%20power%20quality
+user = CAMPUSID@th-koeln.de
+app_password = PASTE-APP-PASSWORD
+upload_every_min = 60
+keep_days = 7

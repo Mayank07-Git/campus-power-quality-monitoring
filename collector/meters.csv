@@ -1,0 +1,9 @@
+# The five Janitza UMG 800 meters released by facility management (lab e-mail, 13 Nov 2026).
+# Only these addresses are allowed; collector.py refuses any other (127.0.0.1 = test simulator only).
+# 139.6.51.141 (UMG 2.215) is NOT released and must not be added.
+id,janitza_name,host,port,unit_id,enabled
+R2115,UMG 2.115,139.6.51.92,502,1,1
+R2239,UMG 2.239,139.6.51.142,502,1,1
+R3105,UMG 3.105,139.6.51.143,502,1,1
+R3214,UMG 3.214,139.6.51.144,502,1,1
+R3236,UMG 3.236,139.6.51.140,502,1,1

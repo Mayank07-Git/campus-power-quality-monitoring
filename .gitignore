@@ -218,3 +218,23 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ---- ITS case study: campus data, passwords, Janitza file (never commit) ----
+*.db
+*.duckdb
+*.duckdb.wal
+*.sqlite
+*.sqlite-*
+sciebo.ini
+sciebo_sync.ini
+.sciebo_sync_state.json
+*.part
+data/
+export/
+health/
+en50160_out/
+switch_logs/
+update.log
+collector/maps/janitza-default_mappings.csv
+collector/maps/core_equivalents.csv
+collector/maps/check_*.csv

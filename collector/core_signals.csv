@@ -1,0 +1,38 @@
+# Core values: Janitza addresses 1000-1124 (0-based), float, read every second WITHOUT needing the Janitza list.
+# Confirmed against the Janitza DefaultList (27 Nov 2026): every address except 1020 and 1022 is in the list with this meaning.
+# Values compared live on R3105 with check_map.py (27 Nov 2026): 22 identical.
+address,name,unit,note
+1000,u_l1n_v,V,
+1002,u_l2n_v,V,
+1004,u_l3n_v,V,
+1006,u_l1l2_v,V,
+1008,u_l2l3_v,V,
+1010,u_l3l1_v,V,
+1012,i_l1_a,A,
+1014,i_l2_a,A,
+1016,i_l3_a,A,
+1018,i_n_a,A,
+1020,r1020,A,not in the Janitza list; value about the size of i_n
+1022,i_sum_a,A,not in the Janitza list; equals i_l1 + i_l2 + i_l3
+1024,p_l1_w,W,
+1026,p_l2_w,W,
+1028,p_l3_w,W,
+1030,p_total_w,W,
+1032,s_l1_va,VA,
+1034,s_l2_va,VA,
+1036,s_l3_va,VA,
+1038,s_total_va,VA,
+1040,q_l1_var,var,Janitza I1/Q1: fundamental reactive power
+1042,q_l2_var,var,Janitza I2/Q1: fundamental reactive power
+1044,q_l3_var,var,Janitza I3/Q1: fundamental reactive power
+1046,q_total_var,var,Janitza Group1/Q1: fundamental reactive power
+1048,cosphi_l1,-,Janitza I1/PF1: cos phi of the fundamental
+1050,cosphi_l2,-,Janitza I2/PF1
+1052,cosphi_l3,-,Janitza I3/PF1
+1054,f_hz,Hz,
+1114,thd_u_l1_pct,%,
+1116,thd_u_l2_pct,%,
+1118,thd_u_l3_pct,%,
+1120,thd_i_l1_pct,%,
+1122,thd_i_l2_pct,%,
+1124,thd_i_l3_pct,%,

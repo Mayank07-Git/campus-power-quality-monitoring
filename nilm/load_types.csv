@@ -1,0 +1,44 @@
+# Which load type a device belongs to. Used for our own devices, PLAID and BLOND alike.
+# The first line whose pattern is found in the device name wins (case does not matter, whole words).
+# A device that matches no line gets load type "other" and is listed so we can add a line.
+#
+# resistive   heating element or filament: power factor about 1, almost no harmonics
+# motor       start-up current peak, reactive power (current lags the voltage)
+# electronic  power supply with electronics: distorted current, strong 3rd and 5th harmonics
+# ballast     fluorescent tube with a magnetic ballast: inductive
+pattern,load_type
+compact fluorescent,electronic
+cfl,electronic
+fluorescent,ballast
+soldering,resistive
+heater,resistive
+hair ?dryer,resistive
+kettle,resistive
+toaster,resistive
+incandescent,resistive
+defroster,resistive
+water boiler,resistive
+coffee,resistive
+screen motor,motor
+fan,motor
+vacuum,motor
+fridge,motor
+refrigerator,motor
+air conditioner,motor
+washing machine,motor
+blender,motor
+mixer,motor
+laptop,electronic
+charger,electronic
+led,electronic
+pc,electronic
+computer,electronic
+monitor,electronic
+display,electronic
+printer,electronic
+projector,electronic
+touchscreen,electronic
+phone,electronic
+tablet,electronic
+router,electronic
+microwave,other
