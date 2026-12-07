@@ -238,3 +238,4 @@ update.log
 collector/maps/janitza-default_mappings.csv
 collector/maps/core_equivalents.csv
 collector/maps/check_*.csv
+dashboard/live.log

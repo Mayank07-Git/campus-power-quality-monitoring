@@ -21,7 +21,7 @@ We record five Janitza UMG 800 meters on the campus every second, evaluate the p
 | `analysis/` | Ingest into DuckDB, data health report, weekly EN 50160 evaluation | Written by a teammate, who will add it himself |
 | [`nilm/`](nilm/) | Public NILM data (PLAID, BLOND): download, features, load types | Ready; own labelled data follows |
 | [`docs/`](docs/) | [Project status](docs/STATUS.md), [lab PC runbook](docs/LAB_PC_RUNBOOK.md) | Kept up to date |
-| `dashboard/` | Python Dash dashboard on the DuckDB tables | Next step |
+| [`dashboard/`](dashboard/) | Python Dash dashboard on the DuckDB tables (look of the 6 Nov design, EN/DE) | v0.1: Overview, Meter detail, Power quality, Admin; NILM and Forecast pages are placeholders |
 
 ## Key facts
 
@@ -42,7 +42,7 @@ We record five Janitza UMG 800 meters on the campus every second, evaluate the p
 
 **Tests (laptop):**
 ```
-pip install pytest numpy pandas h5py pyarrow
+pip install pytest numpy pandas h5py
 python -m pytest collector/tests nilm
 ```
 

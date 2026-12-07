@@ -1,0 +1,500 @@
+"""Campus Power Monitor – dashboard (look of the 6 Nov 2026 design), reading the analysis DuckDB.
+
+  python dashboard/app.py --db ~/ITS_analysis_package/its.duckdb --analysis ~/ITS_analysis_package
+  then open http://127.0.0.1:8050
+
+Read-only: the dashboard never writes to the database and never talks to the meters or the lab PC.
+New data appears after update.sh / update.bat has loaded the newest sciebo files.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+
+import duckdb
+import pandas as pd
+import plotly.graph_objects as go
+from dash import Dash, Input, Output, State, ctx, dcc, html
+
+from data import HARMONIC_LIMITS, JANITZA, METERS, TZ, DataSource
+from i18n import t
+
+INK, INK2, INK3, LINE, ACCENT, LINK = "#10232B", "#3D4F57", "#5C6B70", "#E4E6E1", "#F0B429", "#A85A00"
+PHASE_COLORS = {"l1": "#10232B", "l2": "#A85A00", "l3": "#4C7A8A", "n": "#8A968F", "total": "#10232B"}
+FONT = "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap"
+
+SIGNAL_GROUPS = {
+    "p": ("P per phase (W)", "P je Phase (W)", ["p_l1_w", "p_l2_w", "p_l3_w"]),
+    "ptot": ("P total (W)", "P gesamt (W)", ["p_total_w"]),
+    "q": ("Q per phase (var)", "Q je Phase (var)", ["q_l1_var", "q_l2_var", "q_l3_var"]),
+    "u": ("Voltage L-N (V)", "Spannung L-N (V)", ["u_l1n_v", "u_l2n_v", "u_l3n_v"]),
+    "i": ("Current (A)", "Strom (A)", ["i_l1_a", "i_l2_a", "i_l3_a", "i_n_a"]),
+    "thdu": ("THD-U (%)", "THD-U (%)", ["thd_u_l1_pct", "thd_u_l2_pct", "thd_u_l3_pct"]),
+    "thdi": ("THD-I (%)", "THD-I (%)", ["thd_i_l1_pct", "thd_i_l2_pct", "thd_i_l3_pct"]),
+    "pf": ("cos φ (PF1)", "cos φ (PF1)", ["cosphi_l1", "cosphi_l2", "cosphi_l3"]),
+    "f": ("Frequency (Hz)", "Frequenz (Hz)", ["f_hz"]),
+}
+RANGES = {"1h": (1, "1s"), "6h": (6, "1s"), "24h": (24, "1min"), "7d": (24 * 7, "1min"), "all": (24 * 120, "10min")}
+
+
+def phase_of(signal: str) -> str:
+    for p in ("l1", "l2", "l3"):
+        if f"_{p}" in signal:
+            return p
+    return "n" if "_n_" in signal else "total"
+
+
+def fig_base(height=260):
+    f = go.Figure()
+    f.update_layout(height=height, margin=dict(l=48, r=12, t=8, b=36), paper_bgcolor="rgba(0,0,0,0)",
+                    plot_bgcolor="rgba(0,0,0,0)", font=dict(family="IBM Plex Sans, Arial", size=12, color=INK2),
+                    legend=dict(orientation="h", y=1.02, x=0, yanchor="bottom", font=dict(size=12)),
+                    hovermode="x unified", colorway=["#10232B", "#A85A00", "#4C7A8A", "#F0B429", "#8A968F"])
+    f.update_xaxes(gridcolor=LINE, linecolor="#B9C2BB", zeroline=False)
+    f.update_yaxes(gridcolor=LINE, linecolor="#B9C2BB", zeroline=False)
+    return f
+
+
+def graph(fig):
+    return dcc.Graph(figure=fig, config={"displaylogo": False, "responsive": True}, style={"width": "100%"})
+
+
+def kpi(label, value, unit, note):
+    return html.Div(className="kpi", children=[html.Span(label, className="lbl"),
+                                               html.Span([value, html.Small(unit)], className="val"),
+                                               html.Span(note, className="note")])
+
+
+def card(title, children, right=None, cls="card"):
+    head = [html.H2(title)] + ([html.Span(right, className="small")] if right else [])
+    return html.Section(className=cls, children=[html.Div(head, className="card-head")] + list(children))
+
+
+def fmt(v, nd=0, dash="–"):
+    if v is None or pd.isna(v):
+        return dash
+    return f"{v:,.{nd}f}".replace(",", " ")
+
+
+def table(df: pd.DataFrame, num_cols=(), verdict_cols=()):
+    head = html.Tr([html.Th(c) for c in df.columns])
+    rows = []
+    for _, r in df.iterrows():
+        cells = []
+        for c in df.columns:
+            v = r[c]
+            if c in verdict_cols:
+                cells.append(html.Td(html.Span(v, className=f"verdict v-{v}")))
+            elif c in num_cols:
+                cells.append(html.Td(v if isinstance(v, str) else fmt(v, 2), className="num"))
+            else:
+                cells.append(html.Td("" if pd.isna(v) else str(v)))
+        rows.append(html.Tr(cells))
+    return html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(rows)]))
+
+
+# =============================================================================================
+def build_app(ds: DataSource) -> Dash:
+    app = Dash(__name__, title="Campus Power Monitor", external_stylesheets=[FONT], suppress_callback_exceptions=True)
+    pages = [("/", "nav_overview"), ("/meter", "nav_meter"), ("/pq", "nav_pq"), ("/nilm", "nav_nilm"),
+             ("/forecast", "nav_forecast"), ("/admin", "nav_admin")]
+
+    app.layout = html.Div([
+        dcc.Location(id="url"),
+        dcc.Store(id="lang", storage_type="local", data="en"),
+        dcc.Interval(id="tick", interval=60_000),
+        html.Header(className="top", children=html.Div(className="top-in", children=[
+            html.Div(className="brand", children=[
+                html.Img(src=app.get_asset_url("bolt.svg"), width=26, height=26, alt=""),
+                html.Div([html.B(id="brand"), html.Small(id="campus")])]),
+            html.Nav(id="nav", className="nav"),
+            html.Div(className="top-right", children=[
+                html.Span(id="data-until", className="pill pill-accent"),
+                html.Button("EN", id="btn-en", className="lang-btn", n_clicks=0),
+                html.Button("DE", id="btn-de", className="lang-btn", n_clicks=0)]),
+        ])),
+        html.Main(id="page", className="main"),
+        html.Div(className="foot", children="Read-only · data: common collector → sciebo → DuckDB · ITS Case Study 1, TH Köln"),
+    ])
+
+    @app.callback(Output("lang", "data"), Input("btn-en", "n_clicks"), Input("btn-de", "n_clicks"),
+                  State("lang", "data"), prevent_initial_call=True)
+    def set_lang(_a, _b, cur):
+        return {"btn-en": "en", "btn-de": "de"}.get(ctx.triggered_id, cur)
+
+    @app.callback(Output("nav", "children"), Output("brand", "children"), Output("campus", "children"),
+                  Output("data-until", "children"), Output("btn-en", "className"), Output("btn-de", "className"),
+                  Input("url", "pathname"), Input("lang", "data"), Input("tick", "n_intervals"))
+    def header(path, lang, _n):
+        nav = [dcc.Link(t(lang, k), href=p, className="active" if (path or "/") == p else "") for p, k in pages]
+        try:
+            last = ds.last_time()
+            until = f"{t(lang, 'data_until')} {last:%a %d %b · %H:%M}" if last else t(lang, "no_data")
+        except duckdb.IOException:
+            until = t(lang, "db_busy")
+        on = lambda x: "lang-btn on" if lang == x else "lang-btn"
+        return nav, t(lang, "brand"), t(lang, "campus"), until, on("en"), on("de")
+
+    last_pages = {}                                   # (path, lang) -> last good page, shown while the DB is busy
+
+    @app.callback(Output("page", "children"), Input("url", "pathname"), Input("lang", "data"), Input("tick", "n_intervals"))
+    def route(path, lang, _n):
+        try:
+            if ds.last_time() is None:
+                return html.Div(t(lang, "no_data"), className="empty")
+            page = {"/meter": page_meter, "/pq": page_pq, "/nilm": page_nilm, "/forecast": page_forecast,
+                    "/admin": page_admin}.get(path, page_overview)(ds, lang)
+            last_pages[(path, lang)] = page
+            return page
+        except duckdb.IOException:
+            return last_pages.get((path, lang)) or html.Div(t(lang, "db_busy"), className="empty")
+
+    @app.callback(Output("md-body", "children"), Input("md-meter", "value"), Input("md-range", "value"),
+                  Input("md-signal", "value"), State("lang", "data"))
+    def meter_body(meter, rng, group, lang):
+        return meter_detail_body(ds, lang, meter or "R3105", rng or "6h", group or "p")
+
+    return app
+
+
+# =============================================================================================
+def page_overview(ds: DataSource, lang: str):
+    last = ds.last_time()
+    day = last.date()
+    lm = ds.latest_minute()
+    seen = ds.last_seen()
+    names = ds.meter_names()
+
+    reporting = sum(1 for m in METERS if m in seen.index and (last - seen.loc[m, "t"]).total_seconds() < 900)
+    p_now = lm["p_total_w"].sum() / 1000 if "p_total_w" in lm else None
+    e_today = ds.energy_day_kwh(day).sum()
+    today = ds.total_power_day(day)
+    peak_v = today.max() if len(today) else None
+    peak_t = today.idxmax().strftime("%H:%M") if len(today) else "–"
+    base = ds.base_load(day).sum()
+    compl = ds.completeness_day(day)
+    u = ds.series_10min(["u_l1n_v", "u_l2n_v", "u_l3n_v"], METERS, dt.datetime.combine(day, dt.time(0), TZ), last + dt.timedelta(minutes=1))
+
+    # comparison: same weekday last week, else yesterday
+    cmp_day, cmp_lbl = day - dt.timedelta(days=7), t(lang, "last_week")
+    cmp = ds.total_power_day(cmp_day)
+    if cmp.empty:
+        cmp_day, cmp_lbl = day - dt.timedelta(days=1), t(lang, "yesterday")
+        cmp = ds.total_power_day(cmp_day)
+
+    chips = [html.Span(f"{reporting} {t(lang, 'reporting')}", className="chip ok" if reporting == 5 else "chip warn")]
+    kpis = html.Section(className="kpis", children=[
+        kpi(t(lang, "k_power"), fmt(p_now, 1), "kW", t(lang, "k_power_note")),
+        kpi(t(lang, "k_energy"), fmt(e_today, 0), "kWh", t(lang, "k_energy_note")),
+        kpi(t(lang, "k_peak"), fmt(peak_v, 1), "kW", peak_t),
+        kpi(t(lang, "k_base"), fmt(base, 1), "kW", t(lang, "k_base_note")),
+        kpi(t(lang, "k_compl"), fmt(compl.mean() * 100 if len(compl) else None, 1), "%", t(lang, "k_compl_note")),
+        kpi(t(lang, "k_pq"), f"{fmt(u['min'].min(), 0)}–{fmt(u['max'].max(), 0)}" if len(u) else "–", "V", t(lang, "k_pq_note")),
+    ])
+
+    # power chart: minutes since midnight on a common axis
+    f = fig_base(280)
+    f.add_vrect(x0=8, x1=18, fillcolor=ACCENT, opacity=0.12, line_width=0,
+                annotation_text=t(lang, "lecture"), annotation_position="bottom left",
+                annotation_font=dict(size=11, color=INK3))
+    if len(cmp):
+        x = cmp.index.hour + cmp.index.minute / 60
+        f.add_scatter(x=x, y=cmp.values, name=f"{cmp_lbl} ({cmp_day:%a %d %b})", line=dict(color="#6F7B75", width=2, dash="dash"))
+    if len(today):
+        x = today.index.hour + today.index.minute / 60
+        f.add_scatter(x=x, y=today.values, name=f"{t(lang, 'today')} ({day:%a %d %b})", line=dict(color=INK, width=2.5))
+    f.update_xaxes(range=[0, 24], tickvals=[0, 3, 6, 9, 12, 15, 18, 21, 24],
+                   ticktext=[f"{h:02d}:00" for h in (0, 3, 6, 9, 12, 15, 18, 21, 24)])
+    f.update_yaxes(title_text="kW", rangemode="tozero")
+    chart = card(f"{t(lang, 'chart_today')} {cmp_lbl}", [graph(f)], cls="card span2")
+
+    # side: attention + data health
+    problems = []
+    for m in METERS:
+        if m not in seen.index:
+            problems.append(f"{m}: {t(lang, 'none')}")
+        elif (last - seen.loc[m, "t"]).total_seconds() >= 900:
+            problems.append(f"{m}: {t(lang, 'stale')} {seen.loc[m, 't']:%d %b %H:%M}")
+    health_rows = []
+    for m in METERS:
+        v = compl.get(m)
+        pct = 0 if v is None or pd.isna(v) else v * 100
+        health_rows.append(html.Div(className="health-row", children=[
+            html.Span(m, className="mono"), html.Div(className="bar", children=html.Span(style={"width": f"{pct:.1f}%",
+                                                     "background": INK if pct >= 99 else (ACCENT if pct >= 95 else "#9F1D20")})),
+            html.Span(f"{pct:.1f} %", style={"textAlign": "right"})]))
+    side = html.Section(className="card side", children=[
+        html.Div(className="card-head", children=[html.H2(t(lang, "attention"))]),
+        html.Div(t(lang, "no_alerts"), className="empty") if not problems else
+        html.Div([html.Div(p, className="chip bad") for p in problems], className="chips"),
+        html.H2(t(lang, "data_health")), *health_rows,
+        html.H2(t(lang, "maint")), html.Div(t(lang, "maint_empty"), className="empty"),
+    ])
+
+    # meter cards with 24 h sparkline
+    spark = ds.series_1min(["p_total_w"], METERS, last - dt.timedelta(hours=24), last + dt.timedelta(minutes=1))
+    cards = []
+    for m in METERS:
+        row = lm.loc[m] if m in lm.index else pd.Series(dtype=float)
+        g = lambda s: row.get(s) if s in row.index else None
+        sp = spark[spark.meter_id == m]
+        fs = go.Figure(go.Scatter(x=sp["t"], y=sp["avg"] / 1000, line=dict(color=INK, width=1.5), hoverinfo="skip"))
+        fs.update_layout(height=60, margin=dict(l=0, r=0, t=0, b=0), paper_bgcolor="rgba(0,0,0,0)",
+                         plot_bgcolor="rgba(0,0,0,0)", xaxis=dict(visible=False), yaxis=dict(visible=False), showlegend=False)
+        seen_t = seen.loc[m, "t"] if m in seen.index else None
+        cards.append(html.Article(className="meter", children=[
+            html.Div([html.Span(m, className="id"), html.Span(f"  {JANITZA[m]} · {names.get(m, '')}", className="sub")]),
+            html.Span([fmt((g("p_total_w") or 0) / 1000, 2), html.Small(" kW", className="small")], className="big"),
+            dcc.Graph(figure=fs, config={"staticPlot": True}, style={"height": "60px"}),
+            html.Div(className="kv", children=[
+                "P L1 / L2 / L3", html.B(f"{fmt(g('p_l1_w'))} / {fmt(g('p_l2_w'))} / {fmt(g('p_l3_w'))} W"),
+                "U L1-N", html.B(f"{fmt(g('u_l1n_v'), 1)} V"),
+                "cos φ L1", html.B(fmt(g("cosphi_l1"), 3)),
+                "THD-I L1", html.B(f"{fmt(g('thd_i_l1_pct'), 1)} %"),
+                t(lang, "last_seen"), html.B(f"{seen_t:%H:%M:%S}" if seen_t is not None else "–"),
+            ]),
+        ]))
+    meters = card(t(lang, "meters_now"), [html.Div(cards, className="meters")], cls="card span2")
+
+    return [html.Div(className="row", children=[html.Div([html.Nav(t(lang, "ov_crumb"), className="crumb"),
+                                                          html.H1(t(lang, "ov_title"))]),
+                                                html.Div(chips, className="chips")]),
+            kpis, html.Div(className="grid", children=[chart, side, meters])]
+
+
+# =============================================================================================
+def page_meter(ds: DataSource, lang: str):
+    names = ds.meter_names()
+    opts = [{"label": f"{m} · {JANITZA[m]} · {names.get(m, '')}", "value": m} for m in METERS]
+    rng = [{"label": l, "value": v} for v, l in [("1h", "1 h (1 s)"), ("6h", "6 h (1 s)"), ("24h", "24 h (1 min)"),
+                                                  ("7d", "7 d (1 min)"), ("all", "all (10 min)")]]
+    sig = [{"label": (de if lang == "de" else en), "value": k} for k, (en, de, _) in SIGNAL_GROUPS.items()]
+    return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_meter"), className="crumb"),
+                                                          html.H1(t(lang, "md_title"))])]),
+            html.Div(className="controls", children=[
+                html.Label([t(lang, "meter"), dcc.Dropdown(opts, "R3105", id="md-meter", clearable=False, style={"minWidth": "280px"})]),
+                html.Label([t(lang, "range"), dcc.Dropdown(rng, "6h", id="md-range", clearable=False)]),
+                html.Label([t(lang, "signal"), dcc.Dropdown(sig, "p", id="md-signal", clearable=False, style={"minWidth": "220px"})]),
+            ]),
+            dcc.Loading(html.Div(id="md-body"), color=INK)]
+
+
+def meter_detail_body(ds: DataSource, lang: str, meter: str, rng: str, group: str):
+    last = ds.last_time()
+    hours, res = RANGES[rng]
+    start = last - dt.timedelta(hours=hours)
+    end = last + dt.timedelta(minutes=1)
+    en_lbl, de_lbl, signals = SIGNAL_GROUPS[group]
+
+    # phase table
+    lm = ds.latest_minute()
+    row = lm.loc[meter] if meter in lm.index else pd.Series(dtype=float)
+    def v(s, nd):
+        return fmt(row.get(s), nd) if s in row.index else "–"
+    rows = [("U L-N (V)", "u_{p}n_v", 1), ("I (A)", "i_{p}_a", 2), ("P (W)", "p_{p}_w", 0), ("Q1 (var)", "q_{p}_var", 0),
+            ("S (VA)", "s_{p}_va", 0), ("cos φ (PF1)", "cosphi_{p}", 3), ("THD-U (%)", "thd_u_{p}_pct", 2), ("THD-I (%)", "thd_i_{p}_pct", 1)]
+    trs = [html.Tr([html.Th(""), html.Th("L1"), html.Th("L2"), html.Th("L3"), html.Th("N / total")])]
+    totals = {"I (A)": v("i_n_a", 2), "P (W)": v("p_total_w", 0), "Q1 (var)": v("q_total_var", 0), "S (VA)": v("s_total_va", 0)}
+    for lbl, pat, nd in rows:
+        trs.append(html.Tr([html.Td(lbl)] + [html.Td(v(pat.format(p=p), nd), className="num") for p in ("l1", "l2", "l3")]
+                           + [html.Td(totals.get(lbl, ""), className="num")]))
+    trs.append(html.Tr([html.Td("f (Hz)"), html.Td(v("f_hz", 3), className="num"), html.Td(""), html.Td(""), html.Td("")]))
+    phase_card = card(t(lang, "phase_table"), [html.Div(className="scroll", children=html.Table(className="t", children=trs))])
+
+    # time series
+    f = fig_base(320)
+    if res == "1s":
+        df = ds.series_1s(signals, meter, start, end)
+        for s, g in df.groupby("signal"):
+            f.add_scatter(x=g["t"], y=g["value"], name=s, mode="lines", line=dict(color=PHASE_COLORS[phase_of(s)], width=1.2))
+        note = t(lang, "res_note_1s")
+    else:
+        df = (ds.series_1min if res == "1min" else ds.series_10min)(signals, [meter], start, end)
+        for s, g in df.groupby("signal"):
+            c = PHASE_COLORS[phase_of(s)]
+            f.add_scatter(x=g["t"], y=g["max"], mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip")
+            f.add_scatter(x=g["t"], y=g["min"], mode="lines", line=dict(width=0), fill="tonexty",
+                          fillcolor="rgba(16,35,43,0.08)", showlegend=False, hoverinfo="skip")
+            f.add_scatter(x=g["t"], y=g["avg"], name=s, mode="lines", line=dict(color=c, width=1.5))
+        note = t(lang, "res_note_1m") if res == "1min" else "10 min"
+    ts_card = card(f"{t(lang, 'ts_chart')}: {de_lbl if lang == 'de' else en_lbl}", [graph(f)], right=note, cls="card span2")
+
+    # harmonics
+    h = ds.harmonics_latest(meter)
+    hu, hi = fig_base(260), fig_base(260)
+    when = ""
+    if len(h):
+        when = f"{h['t'].iloc[0]:%d %b %H:%M}"
+        u = h[h.kind == "u"]
+        for p in ("l1", "l2", "l3"):
+            up = u[u.phase == p].set_index("order")["avg"]
+            if 1 in up.index and up[1]:
+                pct = (up / up[1] * 100).drop(1, errors="ignore")
+                pct = pct[pct.index <= 25]
+                hu.add_bar(x=pct.index, y=pct.values, name=p.upper(), marker_color=PHASE_COLORS[p])
+        hu.add_scatter(x=list(HARMONIC_LIMITS), y=list(HARMONIC_LIMITS.values()), mode="markers", name=t(lang, "limit"),
+                       marker=dict(symbol="line-ew-open", size=18, color="#9F1D20", line=dict(width=2)))
+        hu.update_layout(barmode="group", hovermode="x")
+        hu.update_yaxes(title_text="%", type="log")
+        hu.update_xaxes(dtick=1, title_text="order")
+        i = h[(h.kind == "i") & (h.order > 1)]
+        for p in ("l1", "l2", "l3", "n"):
+            ip = i[i.phase == p].sort_values("order")
+            if len(ip):
+                hi.add_bar(x=ip["order"], y=ip["avg"], name=p.upper(), marker_color=PHASE_COLORS[p])
+        hi.update_layout(barmode="group", hovermode="x")
+        hi.update_xaxes(dtick=2, tick0=1, title_text="order")
+        hi.update_yaxes(title_text="A")
+    harm_u = card(t(lang, "harm_u"), [graph(hu)], right=when)
+    harm_i = card(t(lang, "harm_i"), [graph(hi)], right=when)
+
+    # this week vs last week (10 min, total P)
+    wk = ds.series_10min(["p_total_w"], [meter], last - dt.timedelta(days=14), end)
+    fw = fig_base(260)
+    if len(wk):
+        cut = last - dt.timedelta(days=7)
+        for lbl, part, style in ((t(lang, "prev_week"), wk[wk.t < cut], dict(color="#6F7B75", dash="dash")),
+                                 (t(lang, "this_week"), wk[wk.t >= cut], dict(color=INK))):
+            if len(part):
+                x = part["t"] + (dt.timedelta(days=7) if lbl == t(lang, "prev_week") else dt.timedelta(0))
+                fw.add_scatter(x=x, y=part["avg"] / 1000, name=lbl, mode="lines", line=dict(width=1.8, **style))
+        fw.update_yaxes(title_text="kW", rangemode="tozero")
+    week_card = card(t(lang, "week_cmp"), [graph(fw)], cls="card span2")
+
+    harm_u.className = "card span2"
+    return html.Div(className="grid2", children=[ts_card, phase_card, harm_i, week_card, harm_u])
+
+
+# =============================================================================================
+def page_pq(ds: DataSource, lang: str):
+    out = [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_pq"), className="crumb"),
+                                                         html.H1(t(lang, "pq_title"))])]),
+           html.P(t(lang, "pq_note"), className="muted")]
+    en = ds.en50160()
+    if en is None:
+        out.append(html.Div(t(lang, "en_missing"), className="empty"))
+    else:
+        s = en["summary"]
+        if len(s):
+            wk = s["week_start"].max()
+            s = s[s.week_start == wk]
+            keep = ["voltage_95", "voltage_100", "frequency_995", "unbalance", "thd_u_meter", "thd_u_h2_40", "harmonic_h05", "harmonic_h15"]
+            s = s[s.param.isin(keep)].copy()
+            lim = en["weekly"].groupby("param")["hi"].first()
+            labels = {"voltage_95": "U 95 % (V)", "voltage_100": "U 100 % (V)", "frequency_995": "f (Hz)",
+                      "unbalance": "Unbal. (%)", "thd_u_meter": "THD-U (%)", "thd_u_h2_40": "THD-U h2–40 (%)",
+                      "harmonic_h05": "h5 (%)", "harmonic_h15": "h15 (%)"}
+            head = html.Tr([html.Th("meter")] + [html.Th(labels[k]) for k in keep] + [html.Th("coverage")])
+            body = []
+            for m in METERS:
+                sm = s[s.meter_id == m].set_index("param")
+                cells = [html.Td(m, className="mono")]
+                for k in keep:
+                    if k not in sm.index:
+                        cells.append(html.Td("–")); continue
+                    r = sm.loc[k]
+                    over = pd.notna(lim.get(k)) and r.p95_max > lim.get(k)
+                    cells.append(html.Td([html.Span(f"{r.p95_max:.2f}", style={"fontWeight": 600, "color": "#9F1D20" if over else "#10232B"}),
+                                          html.Br(), html.Span(r.verdict, className=f"verdict v-{r.verdict}")], className="num"))
+                cov = sm["min_coverage"].min() if len(sm) else 0
+                cells.append(html.Td(f"{cov * 100:.0f} %", className="num"))
+                body.append(html.Tr(cells))
+            limrow = html.Tr([html.Td(t(lang, "limit"), className="small")] +
+                             [html.Td(f"≤ {lim.get(k):g}" if pd.notna(lim.get(k)) else "", className="num small") for k in keep] + [html.Td("")])
+            out.append(card(f"{t(lang, 'en_table')} · week {pd.Timestamp(wk):%d %b %Y}",
+                            [html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(body + [limrow])])),
+                             html.P(t(lang, "en_cell"), className="small")]))
+        ev = en["events"]
+        out.append(card(t(lang, "events"), [table(ev) if len(ev) else html.Div(t(lang, "no_events"), className="empty")]))
+
+    e = ds.energy_per_day()
+    fe = fig_base(280)
+    for m in METERS:
+        g = e[e.meter_id == m]
+        fe.add_bar(x=g["day"].astype(str), y=g["kwh"], name=m)
+    fe.update_layout(barmode="stack", hovermode="x")
+    fe.update_yaxes(title_text="kWh")
+    note = "partial days: " + ", ".join(sorted({str(d) for d, n in zip(e["day"], e["minutes"]) if n < 1380})) if len(e) else ""
+
+    tot = ds.series_10min(["p_total_w"], METERS, ds.last_time() - dt.timedelta(days=28), ds.last_time() + dt.timedelta(minutes=1))
+    fh = fig_base(300)
+    if len(tot):
+        w = tot.pivot_table(index="t", columns="meter_id", values="avg").sum(axis=1, min_count=4) / 1000
+        hm = pd.DataFrame({"day": w.index.strftime("%a %d %b"), "d": w.index.date, "hour": w.index.hour, "kw": w.values})
+        p = hm.groupby(["d", "day", "hour"])["kw"].mean().reset_index().pivot(index="day", columns="hour", values="kw")
+        order = hm.drop_duplicates("d").sort_values("d")["day"]
+        p = p.reindex(order)
+        fh.add_heatmap(z=p.values, x=list(p.columns), y=list(p.index), colorscale=[[0, "#F4F5F0"], [0.5, ACCENT], [1, INK]],
+                       colorbar=dict(title="kW"), hovertemplate="%{y} %{x}:00 · %{z:.1f} kW<extra></extra>")
+        fh.update_xaxes(dtick=2, title_text="hour")
+        fh.update_layout(hovermode="closest")
+    out.append(html.Div(className="grid2", children=[card(t(lang, "energy_days"), [graph(fe)], right=note),
+                                                     card(t(lang, "heatmap"), [graph(fh)])]))
+    return out
+
+
+def page_nilm(ds: DataSource, lang: str):
+    last = ds.last_time()
+    df = ds.series_1s(["p_l1_w", "p_l2_w", "p_l3_w", "q_l1_var"], "R3105", last - dt.timedelta(hours=2), last + dt.timedelta(minutes=1))
+    f = fig_base(340)
+    for s, g in df.groupby("signal"):
+        f.add_scatter(x=g["t"], y=g["value"], name=s, mode="lines",
+                      line=dict(color=PHASE_COLORS[phase_of(s)], width=1.2, dash="dot" if s.startswith("q") else None))
+    f.update_yaxes(title_text="W / var")
+    return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_nilm"), className="crumb"),
+                                                          html.H1(t(lang, "nilm_title"))])]),
+            html.P(t(lang, "nilm_text"), className="muted"),
+            card("R3105 · 1 s · last 2 h", [graph(f)])]
+
+
+def page_forecast(ds: DataSource, lang: str):
+    e = ds.energy_per_day()
+    tab = e.pivot_table(index="day", columns="meter_id", values="kwh").round(1).reset_index()
+    tab["day"] = tab["day"].astype(str)
+    return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_forecast"), className="crumb"),
+                                                          html.H1(t(lang, "fc_title"))])]),
+            html.P(t(lang, "fc_text"), className="muted"),
+            card(f"{t(lang, 'fc_days')} (kWh)", [table(tab, num_cols=tuple(METERS))], right=f"{len(tab)} days")]
+
+
+def page_admin(ds: DataSource, lang: str):
+    out = [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_admin"), className="crumb"),
+                                                         html.H1(t(lang, "ad_title"))])])]
+    h = ds.health(14)
+    if h is None:
+        out.append(html.Div(t(lang, "en_missing"), className="empty"))
+    else:
+        f = h["files"][["file_day", "file_name", "size_mb", "collector_versions", "readings", "ts_min", "ts_max"]]
+        out.append(card(t(lang, "files"), [table(f.astype(str))]))
+        c = h["completeness"]
+        if len(c):
+            pv = c.pivot_table(index=["file_day", "meter_id"], columns="plan", values="complete_running").reset_index()
+            for k in ("fast", "slow", "harmonics"):
+                if k in pv:
+                    pv[k] = (pv[k] * 100).round(1).astype(str) + " %"
+            pv.columns = [str(x) for x in pv.columns]
+            out.append(card(t(lang, "compl"), [table(pv.astype(str)), html.P(t(lang, "compl_note"), className="small")]))
+        o = h["outages"]
+        out.append(card(t(lang, "outages"), [table(o.astype(str)) if len(o) else html.Div(t(lang, "none"), className="empty")]))
+    st = ds.status_events(25)
+    st["time"] = st["t"].dt.strftime("%d %b %H:%M:%S")
+    out.append(card(t(lang, "status_log"), [table(st[["time", "meter_id", "event", "detail"]])]))
+    return out
+
+
+# =============================================================================================
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Campus Power Monitor dashboard")
+    ap.add_argument("--db", required=True, help="its.duckdb written by the analysis package")
+    ap.add_argument("--analysis", help="folder of the analysis package (for health report and EN 50160)")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8050)
+    ap.add_argument("--debug", action="store_true")
+    a = ap.parse_args(argv)
+    app = build_app(DataSource(a.db, a.analysis))
+    print(f"Dashboard: http://{a.host}:{a.port}  (Ctrl+C to stop)")
+    app.run(host=a.host, port=a.port, debug=a.debug)
+
+
+if __name__ == "__main__":
+    main()
