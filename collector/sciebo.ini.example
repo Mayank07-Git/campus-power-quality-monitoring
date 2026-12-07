@@ -13,3 +13,26 @@ user = CAMPUSID@th-koeln.de
 app_password = PASTE-APP-PASSWORD
 upload_every_min = 60
 keep_days = 7
+# live file for the dashboard (since v1.1.0): last live_minutes, uploaded every live_every_s seconds; 0 = off
+live_every_s = 60
+live_minutes = 15
+# campus_live_1min.csv (since v1.4.0): 1-minute averages of the last live_csv_minutes, one row per meter and
+# minute, for Excel or any tool; written and uploaded together with campus_live.db. 0 = off
+live_csv_minutes = 60
+# daily zip (since v1.5.0): campus_day_YYYY-MM-DD.zip = the day as CSV files (one per meter and rate,
+# our value names, NaN for values not delivered, README with completeness). Made after each finished
+# UTC day; with day_zip_hourly = yes also every hour for today so far (replaced each hour).
+day_zip = yes
+day_zip_hourly = yes
+# campus_history.db.gz (since v1.3.2): last history_days of 10-min values for anyone, without DuckDB; 0 = off
+history_every_min = 60
+history_days = 7
+
+# Alarm without a laptop (since v1.5.2): Healthchecks.io "I am alive" signals, see heartbeat.py.
+# Create two checks on healthchecks.io (Period 1 minute, Grace 10 minutes), copy their Ping URLs here.
+# alive_url: sent after every successful live upload (PC off / collector stopped / upload failing -> alarm)
+# meters_url: sent only when every enabled meter delivered in the last 30 s (a meter offline > 10 min -> alarm)
+# Leave a line empty to switch that check off. Test from the lab PC:  py heartbeat.py --test
+[healthcheck]
+alive_url =
+meters_url =

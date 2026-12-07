@@ -32,10 +32,14 @@ MAP = [
     (19104, "Device/Measurements/UG/U3/ULNThd", 1, "float", 2.2),
     (19106, "Device/Measurements/UG/SymUnbalance", 1, "float", 0.3),
     (19110, "Device/VirtualMeter/Group1/I1/ITdd", 1, "float", 4.4),
-    (19112, "Device/VirtualMeter/Group1/D", 1, "float", 0.0),           # NOT served: meter refuses it
+    (19112, "Device/VirtualMeter/Group1/I1/D", 1, "float", 0.0),        # NOT served: meter refuses it
     (19120, "Device/VirtualMeter/Group1/Energies/Base/WP", 1, "double", 123456789.5),
     (19500, "Device/VirtualMeter/Group1/I1/IHarmonics", 40, "float", [20.0 / (k + 1) for k in range(40)]),
+    (19700, "Device/Measurements/UG/U1/ULNHarmonics", 20, "float", [230.0] + [1.0 / (k + 1) for k in range(1, 20)]),
     (19900, "Device/Info/Name", 8, "string", "UMG 3.105"),
+    (19920, "Device/VirtualMeter/Group1/Name", 8, "string", "Einspeisung"),
+    (19930, "Device/VirtualMeter/Group2/Name", 8, "string", "Sondermessung PE"),
+    (19960, "Device/VirtualMeter/Group2/I1/IRms", 1, "float", 0.042),   # PE current (made up)
     (19950, "Device/Info/SerialNumber", 1, "uint64", 7),                 # not selected
 ]
 REFUSED = {19112}

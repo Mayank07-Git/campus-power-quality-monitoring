@@ -6,7 +6,7 @@
 It reads every core value (1000-1124) and every fast/slow value of the Janitza list twice, 3 s apart,
 and finds which values are the same. Result:
   - on screen: each core address with the Janitza value it equals (or "no match")
-  - maps/core_equivalents.csv: the confirmed pairs. collector.py then reads those values only once.
+  - maps/core_equivalents.csv: the confirmed pairs. campus_collector.py then reads those values only once.
   - maps/check_<meter>_<time>.csv: every value that was read, for the report.
 """
 import argparse
@@ -17,7 +17,7 @@ import os
 import sys
 import time
 
-import collector as col
+import campus_collector as col
 import janitza_map as jm
 
 

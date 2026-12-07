@@ -1,0 +1,361 @@
+[
+ {
+  "id": "its_tab",
+  "type": "tab",
+  "label": "ITS data watchdog",
+  "disabled": false,
+  "info": "Checks every 2 minutes whether the common collector's files in sciebo are fresh and sends a Telegram message when data stops or comes back. Commands: /status, /now, /help. Setup: node-red/README.md"
+ },
+ {
+  "id": "its_note",
+  "type": "comment",
+  "z": "its_tab",
+  "name": "Setup: user + app password in both http request nodes, bot token in the bot node, env TELEGRAM_CHAT_ID / SCIEBO_OURS (README)",
+  "info": "",
+  "x": 470,
+  "y": 40,
+  "wires": []
+ },
+ {
+  "id": "its_tick",
+  "type": "inject",
+  "z": "its_tab",
+  "name": "every 2 min",
+  "props": [
+   {
+    "p": "payload"
+   }
+  ],
+  "repeat": "120",
+  "crontab": "",
+  "once": true,
+  "onceDelay": "15",
+  "topic": "",
+  "payload": "",
+  "payloadType": "date",
+  "x": 130,
+  "y": 100,
+  "wires": [
+   [
+    "its_files"
+   ]
+  ]
+ },
+ {
+  "id": "its_files",
+  "type": "function",
+  "z": "its_tab",
+  "name": "files to check",
+  "func": "// ---- settings: our sciebo folder (WebDAV address, ending with /) ----\nconst BASE_OURS = env.get(\"SCIEBO_OURS\") || \"https://th-koeln.sciebo.de/remote.php/dav/files/CAMPUSID%40th-koeln.de/Power%20Quality%20-group%203-2026_27%20winter/Lab%20Data%20for%20power%20quality/\";\n// maxAgeMin: alarm when the file in sciebo is older than this (minutes)\nconst today = new Date().toISOString().slice(0, 10);          // UTC day, like the day file names\nconst files = [\n    { key: \"live\",    label: \"campus_live.db (every 1 min)\",              url: BASE_OURS + \"campus_live.db\",              maxAgeMin: 10 },\n    { key: \"csv\",     label: \"campus_live_1min.csv (every 1 min)\",        url: BASE_OURS + \"campus_live_1min.csv\",        maxAgeMin: 10 },\n    { key: \"history\", label: \"campus_history.db.gz (hourly)\",             url: BASE_OURS + \"campus_history.db.gz\",        maxAgeMin: 90 },\n    { key: \"day\",     label: \"common_\" + today + \".db (hourly)\",          url: BASE_OURS + \"common_\" + today + \".db\",     maxAgeMin: 90, newEachDay: true },\n    { key: \"zip\",     label: \"campus_day_\" + today + \".zip (hourly)\",     url: BASE_OURS + \"campus_day_\" + today + \".zip\", maxAgeMin: 90, newEachDay: true }\n];\nreturn [files.map(f => ({ method: \"HEAD\", url: f.url, check: f, payload: \"\" }))];\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 310,
+  "y": 100,
+  "wires": [
+   [
+    "its_head"
+   ]
+  ]
+ },
+ {
+  "id": "its_head",
+  "type": "http request",
+  "z": "its_tab",
+  "name": "HEAD in sciebo (last change)",
+  "method": "use",
+  "ret": "txt",
+  "paytoqs": "ignore",
+  "url": "",
+  "tls": "",
+  "persist": false,
+  "proxy": "",
+  "insecureHTTPParser": false,
+  "authType": "basic",
+  "senderr": false,
+  "headers": [],
+  "x": 530,
+  "y": 100,
+  "wires": [
+   [
+    "its_eval"
+   ]
+  ]
+ },
+ {
+  "id": "its_catch",
+  "type": "catch",
+  "z": "its_tab",
+  "name": "no answer",
+  "scope": [
+   "its_head"
+  ],
+  "uncaught": false,
+  "x": 530,
+  "y": 160,
+  "wires": [
+   [
+    "its_eval"
+   ]
+  ]
+ },
+ {
+  "id": "its_eval",
+  "type": "function",
+  "z": "its_tab",
+  "name": "fresh? alarm on change",
+  "func": "// One answer from sciebo per file: is it fresh? Alarm only when the state changes.\nconst CHAT_ID = env.get(\"TELEGRAM_CHAT_ID\") || \"PUT-YOUR-CHAT-ID\";\nconst f = msg.check;\nif (!f) { return null; }\nconst now = Date.now();\nconst state = flow.get(\"state\") || {};\nconst old = state[f.key] || { ok: null, fails: 0, alerted: false };\nlet s = Object.assign({}, old, { label: f.label, checked: now });\nconst code = msg.statusCode;\nif (msg.error || !code || code >= 500 || code === 401 || code === 403) {\n    // sciebo not reachable or login refused: alarm only after 3 checks in a row (about 6 minutes)\n    s.fails = (old.fails || 0) + 1;\n    s.problem = code === 401 || code === 403 ? \"login refused (user / app password?)\" :\n                \"sciebo not reachable (\" + (code || (msg.error && msg.error.message) || \"no answer\") + \")\";\n    state[f.key] = s; flow.set(\"state\", state);\n    if (s.fails === 3) {\n        return { payload: { chatId: CHAT_ID, type: \"message\", content: \"WATCHDOG PROBLEM: \" + f.label + \": \" + s.problem } };\n    }\n    return null;\n}\ns.fails = 0; s.problem = null;\nlet ok, text;\nif (code === 404) {\n    // a new day file appears up to about 1 h after 00:00 UTC: no alarm in the first 75 minutes\n    const utc = new Date(); const minOfDay = utc.getUTCHours() * 60 + utc.getUTCMinutes();\n    ok = !!f.newEachDay && minOfDay < 75;\n    s.ageMin = null;\n    text = ok ? \"not there yet (new day)\" : \"MISSING in sciebo\";\n} else {\n    const lm = msg.headers && (msg.headers[\"last-modified\"] || msg.headers[\"Last-Modified\"]);\n    const t = lm ? Date.parse(lm) : NaN;\n    if (isNaN(t)) {\n        ok = false; s.ageMin = null; text = \"no change time in sciebo's answer\";\n    } else {\n        s.ageMin = Math.round((now - t) / 60000);\n        s.lastMod = new Date(t).toISOString();\n        ok = s.ageMin <= f.maxAgeMin;\n        text = \"last change \" + s.ageMin + \" min ago (limit \" + f.maxAgeMin + \")\";\n    }\n}\ns.ok = ok; s.text = text;\nstate[f.key] = s; flow.set(\"state\", state);\nnode.status({ fill: ok ? \"green\" : \"red\", shape: \"dot\", text: f.key + \": \" + text });\nif (!ok && !old.alerted) {\n    s.alerted = true; state[f.key] = s; flow.set(\"state\", state);\n    return { payload: { chatId: CHAT_ID, type: \"message\",\n        content: \"NO NEW DATA: \" + f.label + \": \" + text + \".\\nLab PC off, restarted, logged out or offline? Collector window closed?\" } };\n}\nif (ok && old.alerted) {\n    s.alerted = false; state[f.key] = s; flow.set(\"state\", state);\n    return { payload: { chatId: CHAT_ID, type: \"message\", content: \"DATA BACK: \" + f.label + \": \" + text } };\n}\nreturn null;\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 770,
+  "y": 100,
+  "wires": [
+   [
+    "its_send"
+   ]
+  ]
+ },
+ {
+  "id": "its_send",
+  "type": "telegram sender",
+  "z": "its_tab",
+  "name": "Telegram",
+  "bot": "its_bot_cfg",
+  "haserroroutput": false,
+  "outputs": 1,
+  "x": 990,
+  "y": 200,
+  "wires": [
+   []
+  ]
+ },
+ {
+  "id": "its_cmd_status",
+  "type": "telegram command",
+  "z": "its_tab",
+  "name": "/status",
+  "command": "/status",
+  "description": "are the files in sciebo fresh?",
+  "registercommand": true,
+  "language": "",
+  "scope": "default",
+  "bot": "its_bot_cfg",
+  "strict": false,
+  "hasresponse": true,
+  "useregex": false,
+  "removeregexcommand": false,
+  "outputs": 2,
+  "x": 130,
+  "y": 240,
+  "wires": [
+   [
+    "its_status"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "its_status",
+  "type": "function",
+  "z": "its_tab",
+  "name": "status text",
+  "func": "// /status: one line per file, from the last checks\nconst state = flow.get(\"state\") || {};\nconst keys = Object.keys(state);\nlet lines = [\"ITS data in sciebo (\" + new Date().toLocaleString(\"de-DE\", { timeZone: \"Europe/Berlin\" }) + \"):\"];\nif (!keys.length) { lines.push(\"no check yet: wait 2 minutes\"); }\nfor (const k of keys) {\n    const s = state[k];\n    const mark = s.problem ? \"?\" : (s.ok ? \"OK \" : \"!! \");\n    lines.push(mark + \" \" + s.label + \": \" + (s.problem || s.text || \"-\"));\n}\nreturn { payload: { chatId: msg.payload.chatId, type: \"message\", content: lines.join(\"\\n\") } };\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 330,
+  "y": 240,
+  "wires": [
+   [
+    "its_send"
+   ]
+  ]
+ },
+ {
+  "id": "its_cmd_now",
+  "type": "telegram command",
+  "z": "its_tab",
+  "name": "/now",
+  "command": "/now",
+  "description": "newest 1-min values of all meters",
+  "registercommand": true,
+  "language": "",
+  "scope": "default",
+  "bot": "its_bot_cfg",
+  "strict": false,
+  "hasresponse": true,
+  "useregex": false,
+  "removeregexcommand": false,
+  "outputs": 2,
+  "x": 130,
+  "y": 300,
+  "wires": [
+   [
+    "its_nowreq"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "its_nowreq",
+  "type": "function",
+  "z": "its_tab",
+  "name": "GET campus_live_1min.csv",
+  "func": "// /now: fetch campus_live_1min.csv (1-minute averages, one row per meter and minute)\nconst BASE_OURS = env.get(\"SCIEBO_OURS\") || \"https://th-koeln.sciebo.de/remote.php/dav/files/CAMPUSID%40th-koeln.de/Power%20Quality%20-group%203-2026_27%20winter/Lab%20Data%20for%20power%20quality/\";\nreturn { method: \"GET\", url: BASE_OURS + \"campus_live_1min.csv\", chatId: msg.payload.chatId, payload: \"\" };\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 330,
+  "y": 300,
+  "wires": [
+   [
+    "its_get"
+   ]
+  ]
+ },
+ {
+  "id": "its_get",
+  "type": "http request",
+  "z": "its_tab",
+  "name": "GET in sciebo",
+  "method": "use",
+  "ret": "txt",
+  "paytoqs": "ignore",
+  "url": "",
+  "tls": "",
+  "persist": false,
+  "proxy": "",
+  "insecureHTTPParser": false,
+  "authType": "basic",
+  "senderr": false,
+  "headers": [],
+  "x": 530,
+  "y": 300,
+  "wires": [
+   [
+    "its_now"
+   ]
+  ]
+ },
+ {
+  "id": "its_catch2",
+  "type": "catch",
+  "z": "its_tab",
+  "name": "no answer",
+  "scope": [
+   "its_get"
+  ],
+  "uncaught": false,
+  "x": 530,
+  "y": 360,
+  "wires": [
+   [
+    "its_now"
+   ]
+  ]
+ },
+ {
+  "id": "its_now",
+  "type": "function",
+  "z": "its_tab",
+  "name": "newest minute per meter",
+  "func": "// /now: newest minute of every meter from campus_live_1min.csv\nconst reply = t => ({ payload: { chatId: msg.chatId, type: \"message\", content: t } });\nif (msg.statusCode !== 200 || typeof msg.payload !== \"string\") {\n    return reply(\"campus_live_1min.csv not available (\" + (msg.statusCode || \"no answer\") + \"). Is the collector running? Check /status.\");\n}\nconst rows = msg.payload.trim().split(/\\r?\\n/).map(l => l.split(\",\"));\nif (rows.length < 2) { return reply(\"campus_live_1min.csv has no data yet (the first full minute comes soon).\"); }\nconst head = rows[0], col = n => head.indexOf(n);\nconst last = {};\nfor (const r of rows.slice(1)) { last[r[col(\"meter\")]] = r; }        // rows are sorted by time\nconst num = (r, n) => { const i = col(n); const v = i >= 0 ? parseFloat(r[i]) : NaN; return isNaN(v) ? null : v; };\nconst f1 = (v, d) => v === null ? \"-\" : v.toFixed(d);\nlet total = 0, lines = [];\nfor (const m of Object.keys(last).sort()) {\n    const r = last[m];\n    const p = num(r, \"p_total_w\");\n    if (p !== null) { total += p; }\n    const u = [\"u_l1n_v\", \"u_l2n_v\", \"u_l3n_v\"].map(n => num(r, n)).filter(v => v !== null);\n    const thd = [\"thd_u_l1_pct\", \"thd_u_l2_pct\", \"thd_u_l3_pct\"].map(n => num(r, n)).filter(v => v !== null);\n    lines.push(m + \"  \" + f1(p === null ? null : p / 1000, 2) + \" kW  U \" +\n        (u.length ? Math.min(...u).toFixed(1) + \"-\" + Math.max(...u).toFixed(1) : \"-\") + \" V  f \" +\n        f1(num(r, \"f_hz\"), 2) + \" Hz  THD-U \" + (thd.length ? Math.max(...thd).toFixed(2) : \"-\") + \" %\");\n}\nconst when = last[Object.keys(last)[0]][col(\"time_berlin\")];\nreturn reply(\"Minute \" + when + \" (Berlin), 1-min averages:\\n\" + lines.join(\"\\n\") + \"\\nTotal \" + (total / 1000).toFixed(2) + \" kW\");\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 770,
+  "y": 300,
+  "wires": [
+   [
+    "its_send"
+   ]
+  ]
+ },
+ {
+  "id": "its_cmd_help",
+  "type": "telegram command",
+  "z": "its_tab",
+  "name": "/help",
+  "command": "/help",
+  "description": "what this bot does",
+  "registercommand": true,
+  "language": "",
+  "scope": "default",
+  "bot": "its_bot_cfg",
+  "strict": false,
+  "hasresponse": true,
+  "useregex": false,
+  "removeregexcommand": false,
+  "outputs": 2,
+  "x": 130,
+  "y": 420,
+  "wires": [
+   [
+    "its_help"
+   ],
+   []
+  ]
+ },
+ {
+  "id": "its_help",
+  "type": "function",
+  "z": "its_tab",
+  "name": "help text",
+  "func": "return { payload: { chatId: msg.payload.chatId, type: \"message\", content:\n\"ITS campus power bot\\n/status  are the files in sciebo fresh?\\n/now     newest 1-min values of all meters\\nAlarms come by themselves when no new data arrives (checked every 2 min).\" } };\n",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 330,
+  "y": 420,
+  "wires": [
+   [
+    "its_send"
+   ]
+  ]
+ },
+ {
+  "id": "its_bot_cfg",
+  "type": "telegram bot",
+  "botname": "its_campus_power_bot",
+  "usernames": "",
+  "chatids": "",
+  "baseapiurl": "",
+  "testenvironment": false,
+  "updatemode": "polling",
+  "pollinterval": "300",
+  "usesocks": false,
+  "sockshost": "",
+  "socksprotocol": "socks5",
+  "socksport": "6667",
+  "socksusername": "anonymous",
+  "sockspassword": "",
+  "bothost": "",
+  "botpath": "",
+  "localbotport": "8443",
+  "publicbotport": "8443",
+  "privatekey": "",
+  "certificate": "",
+  "useselfsignedcertificate": false,
+  "sslterminated": false,
+  "verboselogging": false
+ }
+]

@@ -6,7 +6,12 @@ update.bat. Times in the database are naive UTC; everything returned here is Eur
 from __future__ import annotations
 
 import datetime as dt
+import os
+import shutil
+import sqlite3
+import struct
 import sys
+import tempfile
 import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -25,11 +30,63 @@ HARMONIC_LIMITS = {2: 2, 3: 5, 4: 1, 5: 6, 6: 0.5, 7: 5, 8: 0.5, 9: 1.5, 10: 0.5
                    24: 0.5, 25: 1.5}
 
 
+class LiveFile:
+    """campus_live.db written by the collector (v1.1.0+) every minute: the last ~15 min of all readings.
+    Synced by the sciebo client into the same folder as the day files. Read with sqlite3 (small file)."""
+
+    FRESH_S = 300                                     # older than 5 min = not live any more
+
+    def __init__(self, path: str | None):
+        self.path = str(Path(path).expanduser()) if path else None
+        self._mtime = None
+        self.df = pd.DataFrame(columns=["meter_id", "plan", "ts_utc", "signal", "value"])
+        self.created = None
+
+    def load(self) -> pd.DataFrame:
+        if not self.path or not os.path.exists(self.path):
+            return self.df
+        m = os.path.getmtime(self.path)
+        if m == self._mtime:
+            return self.df
+        tmp = os.path.join(tempfile.gettempdir(), "cpm_live_copy.db")
+        try:
+            shutil.copyfile(self.path, tmp)           # the sciebo client may replace the file at any moment
+            c = sqlite3.connect(f"file:{tmp}?mode=ro", uri=True)
+            lay = {}
+            for layout, plan, idx, name in c.execute("SELECT layout, plan, idx, name FROM layouts ORDER BY layout, idx"):
+                lay.setdefault(layout, (plan, []))[1].append(name)
+            rows = []
+            for meter, layout, ts_ms, blob in c.execute("SELECT meter, layout, ts_ms, data FROM samples"):
+                if layout not in lay:
+                    continue
+                plan, names = lay[layout]
+                vals = struct.unpack("<%df" % (len(blob) // 4), blob)
+                ts = pd.Timestamp(ts_ms, unit="ms")
+                rows.extend((meter, plan, ts, n, v) for n, v in zip(names, vals) if v == v)
+            meta = dict(c.execute("SELECT key, value FROM meta"))
+            c.close()
+        except (sqlite3.Error, OSError):
+            return self.df                            # half-synced file: keep the previous one
+        self.df = pd.DataFrame(rows, columns=["meter_id", "plan", "ts_utc", "signal", "value"])
+        self.created = pd.Timestamp(meta.get("live_created_utc")).tz_convert(TZ) if meta.get("live_created_utc") else None
+        self._mtime = m
+        return self.df
+
+    def fresh(self) -> pd.DataFrame:
+        df = self.load()
+        if df.empty or self.created is None:
+            return df.iloc[0:0]
+        if (pd.Timestamp.now(tz=TZ) - self.created).total_seconds() > self.FRESH_S:
+            return df.iloc[0:0]
+        return df
+
+
 class DataSource:
-    def __init__(self, db_path: str, analysis_dir: str | None = None):
+    def __init__(self, db_path: str, analysis_dir: str | None = None, live_path: str | None = None):
         self.db_path = str(Path(db_path).expanduser())
         self.analysis_dir = Path(analysis_dir).expanduser() if analysis_dir else None
         self._cache: dict = {}
+        self.live = LiveFile(live_path)
 
     # ---- basics -----------------------------------------------------------------------------
     def con(self):
@@ -74,7 +131,20 @@ class DataSource:
         return t.astimezone(UTC).replace(tzinfo=None)
 
     # ---- state ------------------------------------------------------------------------------
+    def live_last(self):
+        lv = self.live.fresh()
+        if lv.empty:
+            return None
+        return pd.Timestamp(lv["ts_utc"].max()).tz_localize("UTC").tz_convert(TZ).to_pydatetime()
+
     def last_time(self) -> dt.datetime | None:
+        db_last = self.db_last_time()
+        lv = self.live_last()
+        if lv and (db_last is None or lv > db_last):
+            return lv
+        return db_last
+
+    def db_last_time(self) -> dt.datetime | None:
         def f():
             r = self.q("SELECT max(ts_utc) AS t FROM readings")
             t = r["t"].iloc[0]
@@ -90,6 +160,10 @@ class DataSource:
 
     def last_seen(self) -> pd.DataFrame:
         df = self.q("SELECT meter_id, max(ts_utc) AS t FROM readings WHERE plan = 'fast' GROUP BY 1")
+        lv = self.live.fresh()
+        if not lv.empty:
+            df = pd.concat([df, lv[lv.plan == "fast"].groupby("meter_id")["ts_utc"].max().rename("t").reset_index()])
+            df = df.groupby("meter_id", as_index=False)["t"].max()
         df["t"] = self.to_local(df["t"])
         return df.set_index("meter_id")
 
@@ -101,7 +175,15 @@ class DataSource:
                            AND ts_utc >= (SELECT max(ts_utc) FROM agg WHERE rate = '1min') - INTERVAL 3 MINUTE
                            QUALIFY row_number() OVER (PARTITION BY meter_id, signal ORDER BY ts_utc DESC) = 1""")
             return df.pivot(index="meter_id", columns="signal", values="avg")
-        return self.cached("latest_min", f, 30)
+        wide = self.cached("latest_min", f, 30)
+        lv = self.live.fresh()
+        if lv.empty:
+            return wide
+        # live: mean of the last 60 s of each signal (1-s values), newest value for 10-s / 60-s values
+        last = lv.groupby("meter_id")["ts_utc"].transform("max")
+        recent = lv[lv["ts_utc"] > last - pd.Timedelta(seconds=60)]
+        live_wide = recent.groupby(["meter_id", "signal"])["value"].mean().unstack()
+        return live_wide.combine_first(wide)
 
     # ---- time series ------------------------------------------------------------------------
     def series_1min(self, signals, meters, start: dt.datetime, end: dt.datetime) -> pd.DataFrame:
@@ -109,6 +191,12 @@ class DataSource:
                        WHERE rate = '1min' AND signal IN (SELECT unnest(?)) AND meter_id IN (SELECT unnest(?))
                        AND ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc""",
                     [list(signals), list(meters), self.utc_naive(start), self.utc_naive(end)])
+        if not self.live.fresh().empty:
+            after = df.groupby("meter_id")["ts_utc"].max().to_dict() if len(df) else {}
+            tail = self.live_1min(signals, meters, after)
+            tail = tail[(tail.ts_utc >= self.utc_naive(start)) & (tail.ts_utc < self.utc_naive(end))]
+            if len(tail):
+                df = pd.concat([df, tail], ignore_index=True)
         df["t"] = self.to_local(df["ts_utc"])
         return df
 
@@ -125,8 +213,26 @@ class DataSource:
                        WHERE plan = 'fast' AND meter_id = ? AND signal IN (SELECT unnest(?))
                        AND ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc""",
                     [meter, list(signals), self.utc_naive(start), self.utc_naive(end)])
+        lv = self.live.fresh()
+        if not lv.empty:
+            add = lv[(lv.plan == "fast") & (lv.meter_id == meter) & lv.signal.isin(list(signals))
+                     & (lv.ts_utc >= self.utc_naive(start)) & (lv.ts_utc < self.utc_naive(end))]
+            if len(add):
+                df = pd.concat([df, add[["ts_utc", "signal", "value"]]]).drop_duplicates(["ts_utc", "signal"]).sort_values("ts_utc")
         df["t"] = self.to_local(df["ts_utc"])
         return df
+
+    def live_1min(self, signals, meters, after: dict) -> pd.DataFrame:
+        """1-min avg/min/max from the live file, only for minutes after DuckDB's last minute of each meter."""
+        lv = self.live.fresh()
+        if lv.empty:
+            return pd.DataFrame(columns=["meter_id", "ts_utc", "signal", "avg", "min", "max"])
+        d = lv[lv.signal.isin(list(signals)) & lv.meter_id.isin(list(meters))].copy()
+        d["ts_utc"] = d["ts_utc"].dt.floor("min")
+        g = d.groupby(["meter_id", "ts_utc", "signal"])["value"].agg(["mean", "min", "max"]).reset_index()
+        g = g.rename(columns={"mean": "avg"})
+        cut = g["meter_id"].map(after).fillna(pd.Timestamp("1970-01-01"))
+        return g[g["ts_utc"] > cut]
 
     def total_power_day(self, day: dt.date) -> pd.Series:
         """Sum of p_total_w of all meters, 1-min means, for one local day (index: local time)."""

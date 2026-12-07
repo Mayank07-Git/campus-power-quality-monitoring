@@ -47,9 +47,12 @@ NAN = float("nan")
 class Plan:
     """A set of values read together at one rate (core, fast, slow, harmonics)."""
 
-    def __init__(self, name, interval_s, entries, agg=("1min", "10min"), raw_can_pause=False):
+    def __init__(self, name, interval_s, entries, agg=("1min", "10min"), raw_can_pause=False, meters=None,
+                 connection="main"):
         self.name, self.interval_s, self.entries = name, float(interval_s), entries
         self.agg, self.raw_can_pause = agg, raw_can_pause
+        self.connection = connection                         # "main" or "second" (own Modbus connection)
+        self.meters = set(meters) if meters else None      # None = all meters; else only these meter IDs
         key = "|".join("%s:%s:%s" % (e["name"], e["addr"], e["fmt"]) for e in entries)
         self.layout = "%s_%s" % (name, hashlib.sha1(key.encode()).hexdigest()[:8])
 
@@ -216,7 +219,7 @@ class DayStore(threading.Thread):
                 if self.stop_flag.is_set() and self.q.empty():
                     break
             self._commit(force=True)
-        except Exception as exc:                  # keep the reason for collector.py
+        except Exception as exc:                  # keep the reason for campus_collector.py
             self.error = exc
             raise
         finally:

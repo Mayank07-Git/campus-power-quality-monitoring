@@ -10,6 +10,10 @@ TEXT = {
     "nav_forecast": ("Forecast", "Prognose"),
     "nav_admin": ("Admin", "Admin"),
     "data_until": ("Data until", "Daten bis"),
+    "live": ("Live", "Live"),
+    "behind": ("behind the meters", "hinter den Messgeräten"),
+    "no_live": ("No live file: hourly data only", "Keine Live-Datei: nur stündliche Daten"),
+    "mean_60s": ("values: mean of the last 60 s", "Werte: Mittel der letzten 60 s"),
     "no_data": ("No data in the database yet. Run update.sh / update.bat first.", "Noch keine Daten in der Datenbank. Zuerst update.sh / update.bat ausführen."),
     "db_busy": ("The database is being updated. Reload in a few seconds.", "Die Datenbank wird gerade aktualisiert. In ein paar Sekunden neu laden."),
     # overview

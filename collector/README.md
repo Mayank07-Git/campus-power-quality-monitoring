@@ -1,6 +1,7 @@
 # Common collector – ITS case study, all three teams
 
-Versions: 1.0.3 (28 Nov 2026) harmonics on their own connection (no more 3-s gaps in the 1-second data),
+Versions: 1.1.0 (3 Dec 2026) live file: data/live/campus_live.db with the last 15 min, written and uploaded to sciebo every 60 s (for the live dashboard; settings live_every_s / live_minutes in sciebo.ini, defaults 60 / 15, 0 = off).
+1.0.3 (28 Nov 2026) harmonics on their own connection (no more 3-s gaps in the 1-second data),
 harmonic names show the order (u_l1n_h05_v = 5th harmonic of U L1 in V; i_l1_h03_a = 3rd harmonic of I L1 in A;
 current harmonics are the odd orders 1-25). extract.py renames the old names (h_u_*, h_i_*) automatically.
 
@@ -37,7 +38,7 @@ The size will be measured on the first full day.
 
 | File | What it does |
 |---|---|
-| `collector.py` | the recorder |
+| `campus_collector.py` | the recorder |
 | `collector.ini` | what is read and how often (change only after the teams agree) |
 | `meters.csv` | the five released meters |
 | `core_signals.csv` | names of the addresses 1000–1124 |
@@ -46,6 +47,10 @@ The size will be measured on the first full day.
 | `extract.py` | day files → CSV for your team |
 | `sciebo_upload.py`, `sciebo.ini.example` | automatic hourly upload |
 | `start_collector.bat` | starts the collector and restarts it if it stops |
+| `install_autostart.bat` | level 1 autostart: start at login of this user (no admin) |
+| `install_boot_task.bat` | level 2 autostart: start at Windows start (admin + IT approval) |
+| `remove_autostart.bat` | removes both autostarts |
+| `check_autostart.bat` / `check_running.py` | shows autostart, whether the collector runs, last status lines (read-only) |
 | `switchlog.py` | press a key when you switch a device (labels for NILM) |
 | `store.py`, `janitza_map.py`, `modbus_ro.py` | parts used by the programs above |
 | `tests/` | tests with a fake meter (for the laptop, needs pytest) |
@@ -72,7 +77,7 @@ If you don't get the file tonight, go on anyway; the collector then records the 
 
 ### 4. See what will be read (2 min, no connection to any meter)
 ```
-python collector.py --plans
+python campus_collector.py --plans
 ```
 Expected: `Janitza list: … values`, then plans `fast`, `slow`, `harmonics` with numbers of values.
 Lines with `nothing in the list matches …` show names the list doesn't have. **Take a photo.**
@@ -84,11 +89,11 @@ python check_map.py --meter R3105
 For each core address it shows the Janitza value with the same number, or "no match".
 It writes `maps\core_equivalents.csv` (afterwards those values are read only once) and
 `maps\check_R3105_<time>.csv`. **Take a photo and keep both files.**
-Then run `python collector.py --plans` again: the `fast` plan now has fewer extra values.
+Then run `python campus_collector.py --plans` again: the `fast` plan now has fewer extra values.
 
 ### 6. Two-minute test (5 min)
 ```
-python collector.py --test 120
+python campus_collector.py --test 120
 ```
 Expected after the summary: all five meters `online`, `errors 0`. A line `values_refused` is fine:
 the meter doesn't have that one value, and it is recorded as empty.
@@ -167,3 +172,114 @@ Janitza browse path of every value is in `--list` and in the `layouts` table of 
 1. One maintainer changes the collector. Changes go in only after the other teams have seen them.
 2. Every day file records the collector version and the settings (table `meta`), so each report can cite them.
 3. Only the five released meters, read-only. Anything else must be agreed with Thomas Richter first.
+
+## v1.3.0 / v1.3.1 (5 Dec 2026): one collector for all three groups
+
+- Value list merged: the 1-s plan `fast` now holds exactly group 2's 66 values (a superset of our old fast + slow).
+  `slow` (10 s) is no longer read. New plan `iharm`: current harmonics every 1 s (52 values, main connection).
+  `harmonics`: voltage harmonics every 60 s on the second connection, so nothing waits for its 3-s read.
+- New names: `energy_import_wh`, `energy_export_wh`, `energy_apparent_vah`, `energy_reactive_varh`,
+  `energy_reactive_ind_varh`, `energy_reactive_cap_varh`, `d_l1_var` … `d_l3_var`.
+- Upload: PUT as `<name>.uploading`, then MOVE to `<name>` (a broken upload never replaces a good file).
+- `export_group2.py`: writes group 2's `pq_seconds_YYYY-MM-DD.zip` (their CSV files and column names) from a day file.
+- Size: about 300 MB per day (estimate; was 155 MB).
+- v1.3.1: with `group2_zip = yes` in sciebo.ini, every finished day is also uploaded as group 2's
+  `pq_seconds_YYYY-MM-DD.zip` (to `group2_url`, or the same folder). README.txt inside lists completeness per meter.
+  A day file is kept on the lab PC until that zip is confirmed in sciebo. Export streams (about 25 MB memory).
+- v1.3.2: `campus_live.db` gets a `freshness` table (per meter: newest reading, age in s, online) and leaves out the
+  1-s current harmonics (kept small: about 1.7 MB). New `campus_history.db.gz`: last 7 days of 10-min values
+  (`agg_10min`, and `harm_10min` with one JSON list per spectrum), hourly, about 12-15 MB, for anyone without DuckDB.
+  `group2_hourly = yes` also uploads group 2's zip of today every hour ("day so far").
+
+## v1.4.0 (7 Dec 2026): the common collector for all three groups (Group 1, Group 2, Group 3)
+
+Taken from group 2's collector (1s-1.8, config.py / collector.py / snapshot.py):
+- the same 66 values every 1 s, current harmonics every 1 s, voltage harmonics every 60 s (since v1.3.0)
+- their daily zip `pq_seconds_YYYY-MM-DD.zip`, hourly "day so far" and complete after the day (since v1.3.1)
+- their dashboard files `live.db.gz` (every 60 s, was 2 min) and `history.db.gz` (hourly), same tables
+  and names (`group2_snapshot.py`, `group2_snapshot = yes`)
+- upload under a temporary name, then rename (since v1.3.0); meter IP addresses removed from all files
+  that leave the PC; a `missed` status line for every read that ran late; reconnect after 1, 2, 4, 5, 5 … s
+New for everyone: `campus_live_1min.csv` every minute next to `campus_live.db` (1-minute averages of the last 60 min,
+one row per meter and minute: opens in Excel, no code needed).
+Kept from ours: no extra packages (no pymodbus: our own client can only send function code 03),
+one SQLite day file with 1-/10-min averages, `campus_live.db` with every 1-s reading of the last 15 min,
+the five released meters only (UMG 2.215 / 139.6.51.141 is refused), 51 automated tests.
+
+Files in sciebo with `group2_zip = yes`, `group2_hourly = yes`, `group2_snapshot = yes`:
+
+| Folder | File | Every |
+|---|---|---|
+| ours (`url`) | `campus_live.db` | 60 s |
+| ours | `common_YYYY-MM-DD.db` | 60 min (today so far), complete after the day |
+| ours | `campus_history.db.gz` | 60 min |
+| group 2 (`group2_url`) | `live.db.gz` | 60 s |
+| group 2 | `history.db.gz` | 60 min |
+| group 2 | `pq_seconds_YYYY-MM-DD.zip` | 60 min (today so far), complete after the day |
+
+## v1.4.1 (7 Dec 2026): collector and snapshot as two parts, like group 2
+
+| Part | File | Makes | Every |
+|---|---|---|---|
+| collector | `collector.py` | day file `common_YYYY-MM-DD.db` (all readings); group 2's `pq_seconds_YYYY-MM-DD.zip` | upload hourly |
+| snapshot | `campus_snapshot.py` | `campus_live.db`, `campus_live_1min.csv` (live data); `campus_history.db.gz` (trends); group 2's `live.db.gz`, `history.db.gz` | 1 min / 60 min |
+
+- Normally the collector runs the snapshot part itself: one program to start, one window.
+- Like group 2: `py collector.py --no-snapshots` plus `py snapshot.py` in a second window.
+- `py campus_snapshot.py --once`: make and upload every snapshot file now (a test, or after filling a gap).
+- Group 2's `snapshot_info` now has both `live_minutes` and `history_days`, as in theirs.
+- Alarm when data stops coming: `node-red/` (Node-RED flow + Telegram bot) or `tools/watch_data.py`.
+
+## v1.4.2 (7 Dec 2026): our own file names
+
+Our files have names of their own, so nobody mixes them up with group 2's:
+
+| Ours (new name) | Was | Group 2's (unchanged, in their folder) |
+|---|---|---|
+| `campus_collector.py` | `collector.py` | `collector.py` |
+| `campus_snapshot.py` | `snapshot.py` | `snapshot.py` |
+| `campus_live.db` | `live.db` | `live.db.gz` |
+| `campus_live_1min.csv` | `live_1min.csv` | - |
+| `campus_history.db.gz` | `history.db.gz` | `history.db.gz` |
+| `common_YYYY-MM-DD.db` (unchanged) | | `pq_seconds_YYYY-MM-DD.zip` |
+
+- `collector.ini` `[collector] snapshots = inside` (default: one window) or `separate`
+  (then also start `start_snapshot.bat`).
+- After unzipping over an older version, delete the old `collector.py` and `snapshot.py` in the folder.
+
+## v1.5.0 (7 Dec 2026): everything into our sciebo folder
+
+All files go into one folder (ours). Nothing is written to Group 2's folder any more; Group 2 reads ours.
+
+| File | Every | What |
+|---|---|---|
+| `common_YYYY-MM-DD.db` | 60 min (today so far), final after the UTC day | full data, SQLite |
+| `campus_day_YYYY-MM-DD.zip` | 60 min (today so far), final after the UTC day | the same day as CSV: one file per meter and rate, README with completeness |
+| `campus_live.db` | 60 s | last 15 min of 1-s readings, `latest`, `meters_now` (newest reading and online per meter) |
+| `campus_live_1min.csv` | 60 s | 1-min averages of the last 60 min |
+| `campus_history.db.gz` | 60 min | 10-min values and harmonic spectra, last 7 days |
+
+- New `day_zip.py` (also by hand: `py day_zip.py data\common_2026-12-08.db`). Settings `day_zip`, `day_zip_hourly`.
+- Removed: `group2_snapshot.py`, `export_group2.py`, `maps/group2_columns.csv`, the `group2_*` settings.
+- `campus_live.db`: table `freshness` renamed `meters_now`.
+- `meters.csv` lists UMG 2.215 switched off (enabled = 0) for later. It stays refused until it is released in
+  writing and added to `RELEASED` in `modbus_ro.py`.
+- Ideas taken over from Group 2's collector (credit them in the report): every value every second,
+  current harmonics every second, upload under a temporary name, completeness in a README per day.
+
+## v1.5.1 (7 Dec 2026): Berlin time without tzdata
+
+- Windows Python has no time-zone table without the extra package `tzdata`: `campus_live_1min.csv` failed
+  with `ZoneInfoNotFoundError` on the lab PC. New `berlin_time.py` uses the table if present, else the EU
+  summer-time rule (tested against the table for every half hour of 2026-2027).
+
+## v1.5.2 (7 Dec 2026): alarm without a laptop (Healthchecks.io)
+
+- New `heartbeat.py`. After every successful live upload (`campus_live.db` + `campus_live_1min.csv` on sciebo)
+  the collector sends a short "alive" signal to Healthchecks.io; a second signal only when every enabled meter
+  delivered in the last 30 s (otherwise a `/log` line naming the offline meters). If signals stop for longer
+  than the grace time, Healthchecks.io sends the alarm to the Telegram group. Works with the laptop off.
+- Settings: `[healthcheck] alive_url`, `meters_url` in `sciebo.ini` (lab PC only). Empty = off.
+- Test without restarting the collector: `py heartbeat.py --test`.
+- Sent: the signal and one text line ("5/5 meters online"). No measurement data, IP addresses or passwords.
+  A failing signal is logged once (`ping_failed`) and never stops recording.

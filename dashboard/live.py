@@ -11,8 +11,10 @@ Every --every seconds (default 300):
 The dashboard itself runs in the same process and refreshes the open page every minute.
 While a load runs, the dashboard keeps showing the last result.
 
-Delay from the meter to the screen = upload interval on the lab PC (upload_every_min in sciebo.ini,
-now 60 min) + sciebo client sync (seconds) + this check interval (5 min). Stop with Ctrl+C.
+Live view (collector v1.1.0+): the collector uploads campus_live.db (last 15 min) every minute into the same
+sciebo folder; the dashboard reads it directly, so "now" values, today's curve and the 1-s charts are
+about 1-2 minutes behind the meters. History (everything older) comes from DuckDB, updated from the
+hourly day files. Without campus_live.db the dashboard falls back to the hourly data. Stop with Ctrl+C.
 Read-only towards sciebo and the meters; writes only the DuckDB file and live.log.
 """
 from __future__ import annotations
@@ -32,10 +34,12 @@ from data import DataSource  # noqa: E402
 
 
 class Updater(threading.Thread):
-    def __init__(self, ds: DataSource, src: str, db: str, analysis: Path, every: int, sync_ini: str | None, log: Path):
+    def __init__(self, ds: DataSource, src: str, db: str, analysis: Path, every: int, sync_ini: str | None, log: Path,
+                 plans: str = ""):
         threading.Thread.__init__(self, name="updater", daemon=True)
         self.ds, self.src, self.db, self.analysis = ds, src, db, analysis
         self.every, self.sync_ini, self.log_path = every, sync_ini, log
+        self.plans = plans
         self.stop = threading.Event()
         self.last_ok = None
 
@@ -58,7 +62,10 @@ class Updater(threading.Thread):
         if self.sync_ini:
             ok, out = self.run_step(["ingest/sciebo_sync.py", "--ini", self.sync_ini, "--dest", self.src], "sync", 1800)
             self.log("sync " + ("ok" if ok else "FAILED") + (": " + out.splitlines()[-1] if out else ""))
-        ok, out = self.run_step(["ingest/ingest.py", "--src", self.src, "--db", self.db], "ingest", 1800)
+        args = ["ingest/ingest.py", "--src", self.src, "--db", self.db]
+        if self.plans:
+            args += ["--plans", self.plans]
+        ok, out = self.run_step(args, "ingest", 1800)
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
         loaded = [ln for ln in lines if ".db:" in ln and ("loaded" in ln or "reloaded" in ln) and "NOT loaded" not in ln]
         problems = [ln for ln in lines if "NOT loaded" in ln]
@@ -90,6 +97,10 @@ def main(argv=None):
     ap.add_argument("--analysis", required=True, help="folder of the analysis package")
     ap.add_argument("--every", type=int, default=300, help="seconds between checks (default 300)")
     ap.add_argument("--sync-ini", help="optional: sciebo_sync.ini for direct WebDAV download instead of the sciebo client")
+    ap.add_argument("--live", help="campus_live.db from collector v1.1.0+ (default: <src>/campus_live.db)")
+    ap.add_argument("--plans", default="core,fast,slow,harmonics,extra",
+                    help="raw plans loaded into DuckDB (default skips iharm: 52 values/s would make DuckDB huge; "
+                         "its 10-min averages are always loaded). Use 'all' for everything.")
     ap.add_argument("--host", default="127.0.0.1", help="127.0.0.1 = only this laptop; 0.0.0.0 = others in the same network")
     ap.add_argument("--port", type=int, default=8050)
     a = ap.parse_args(argv)
@@ -102,8 +113,9 @@ def main(argv=None):
     if not Path(src).is_dir():
         sys.exit(f"Folder not found: {src}")
 
-    ds = DataSource(db, str(analysis))
-    up = Updater(ds, src, db, analysis, a.every, a.sync_ini, HERE / "live.log")
+    live_path = a.live or str(Path(src) / "campus_live.db")
+    ds = DataSource(db, str(analysis), live_path)
+    up = Updater(ds, src, db, analysis, a.every, a.sync_ini, HERE / "live.log", "" if a.plans == "all" else a.plans)
     up.once()                                          # first load before the dashboard starts
     up.start()
     app = build_app(ds)

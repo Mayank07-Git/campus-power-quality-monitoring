@@ -14,6 +14,13 @@ Open http://127.0.0.1:8050 in the browser. Ctrl+C stops it.
 - New data appears after `update.sh` / `update.bat` has loaded the newest sciebo files. The dashboard refreshes every 2 minutes.
   The data is up to about 60 minutes behind the meters, because the collector uploads hourly.
 
+## Live view (collector v1.1.0+)
+The collector uploads `campus_live.db` (the last 15 min of all readings) every minute into the same sciebo folder.
+`live.py` / `app.py --live` read it every 30 s. The header shows `● Live · hh:mm:ss`; "now" values (mean of the last 60 s),
+today's curve, the meter cards and the 1-s charts are then **about 1–2 minutes behind the meters**. Everything older
+comes from DuckDB. Without a fresh campus_live.db (older than 5 min), the dashboard falls back to the hourly data and says so.
+campus_live.db needs the **sciebo desktop client**: `sciebo_sync.py` downloads only the day files.
+
 ## Live mode: everything automatic (recommended)
 ```
 ./dashboard/live.sh
@@ -28,7 +35,7 @@ Open http://127.0.0.1:8050 in the browser. Ctrl+C stops it.
 **Delay meter → screen** = lab-PC upload interval (`upload_every_min`, now 60 min) + sciebo sync (seconds) + check interval (5 min).
 With `upload_every_min = 15` on the lab PC, it's about 15–20 minutes.
 
-## Screens (v0.2)
+## Screens (v0.3)
 
 | Screen | Content |
 |---|---|

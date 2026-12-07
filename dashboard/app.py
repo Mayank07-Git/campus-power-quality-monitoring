@@ -34,7 +34,7 @@ SIGNAL_GROUPS = {
     "pf": ("cos φ (PF1)", "cos φ (PF1)", ["cosphi_l1", "cosphi_l2", "cosphi_l3"]),
     "f": ("Frequency (Hz)", "Frequenz (Hz)", ["f_hz"]),
 }
-RANGES = {"1h": (1, "1s"), "6h": (6, "1s"), "24h": (24, "1min"), "7d": (24 * 7, "1min"), "all": (24 * 120, "10min")}
+RANGES = {"15m": (0.25, "1s"), "1h": (1, "1s"), "6h": (6, "1s"), "24h": (24, "1min"), "7d": (24 * 7, "1min"), "all": (24 * 120, "10min")}
 
 
 def phase_of(signal: str) -> str:
@@ -102,7 +102,7 @@ def build_app(ds: DataSource) -> Dash:
     app.layout = html.Div([
         dcc.Location(id="url"),
         dcc.Store(id="lang", storage_type="local", data="en"),
-        dcc.Interval(id="tick", interval=60_000),
+        dcc.Interval(id="tick", interval=30_000),
         html.Header(className="top", children=html.Div(className="top-in", children=[
             html.Div(className="brand", children=[
                 html.Img(src=app.get_asset_url("bolt.svg"), width=26, height=26, alt=""),
@@ -128,8 +128,12 @@ def build_app(ds: DataSource) -> Dash:
     def header(path, lang, _n):
         nav = [dcc.Link(t(lang, k), href=p, className="active" if (path or "/") == p else "") for p, k in pages]
         try:
+            live = ds.live_last()
             last = ds.last_time()
-            until = f"{t(lang, 'data_until')} {last:%a %d %b · %H:%M}" if last else t(lang, "no_data")
+            if live:
+                until = f"● {t(lang, 'live')} · {live:%H:%M:%S}"
+            else:
+                until = f"{t(lang, 'data_until')} {last:%a %d %b · %H:%M}" if last else t(lang, "no_data")
         except duckdb.IOException:
             until = t(lang, "db_busy")
         on = lambda x: "lang-btn on" if lang == x else "lang-btn"
@@ -152,7 +156,7 @@ def build_app(ds: DataSource) -> Dash:
     @app.callback(Output("md-body", "children"), Input("md-meter", "value"), Input("md-range", "value"),
                   Input("md-signal", "value"), State("lang", "data"))
     def meter_body(meter, rng, group, lang):
-        return meter_detail_body(ds, lang, meter or "R3105", rng or "6h", group or "p")
+        return meter_detail_body(ds, lang, meter or "R3105", rng or "1h", group or "p")
 
     return app
 
@@ -171,7 +175,8 @@ def page_overview(ds: DataSource, lang: str):
     today = ds.total_power_day(day)
     peak_v = today.max() if len(today) else None
     peak_t = today.idxmax().strftime("%H:%M") if len(today) else "–"
-    base = ds.base_load(day).sum()
+    bl = ds.base_load(day)
+    base = bl.sum() if len(bl) == len(METERS) else None
     compl = ds.completeness_day(day)
     u = ds.series_10min(["u_l1n_v", "u_l2n_v", "u_l3n_v"], METERS, dt.datetime.combine(day, dt.time(0), TZ), last + dt.timedelta(minutes=1))
 
@@ -183,6 +188,12 @@ def page_overview(ds: DataSource, lang: str):
         cmp = ds.total_power_day(cmp_day)
 
     chips = [html.Span(f"{reporting} {t(lang, 'reporting')}", className="chip ok" if reporting == 5 else "chip warn")]
+    live = ds.live_last()
+    if live:
+        age = (pd.Timestamp.now(tz=TZ) - pd.Timestamp(live)).total_seconds()
+        chips.append(html.Span(f"{t(lang, 'live')}: {age / 60:.1f} min {t(lang, 'behind')}", className="chip ok"))
+    else:
+        chips.append(html.Span(t(lang, "no_live"), className="chip warn"))
     kpis = html.Section(className="kpis", children=[
         kpi(t(lang, "k_power"), fmt(p_now, 1), "kW", t(lang, "k_power_note")),
         kpi(t(lang, "k_energy"), fmt(e_today, 0), "kWh", t(lang, "k_energy_note")),
@@ -254,7 +265,7 @@ def page_overview(ds: DataSource, lang: str):
                 t(lang, "last_seen"), html.B(f"{seen_t:%H:%M:%S}" if seen_t is not None else "–"),
             ]),
         ]))
-    meters = card(t(lang, "meters_now"), [html.Div(cards, className="meters")], cls="card span2")
+    meters = card(t(lang, "meters_now"), [html.Div(cards, className="meters")], right=t(lang, "mean_60s") if live else None, cls="card span2")
 
     return [html.Div(className="row", children=[html.Div([html.Nav(t(lang, "ov_crumb"), className="crumb"),
                                                           html.H1(t(lang, "ov_title"))]),
@@ -266,14 +277,14 @@ def page_overview(ds: DataSource, lang: str):
 def page_meter(ds: DataSource, lang: str):
     names = ds.meter_names()
     opts = [{"label": f"{m} · {JANITZA[m]} · {names.get(m, '')}", "value": m} for m in METERS]
-    rng = [{"label": l, "value": v} for v, l in [("1h", "1 h (1 s)"), ("6h", "6 h (1 s)"), ("24h", "24 h (1 min)"),
+    rng = [{"label": l, "value": v} for v, l in [("15m", "15 min (1 s, live)"), ("1h", "1 h (1 s)"), ("6h", "6 h (1 s)"), ("24h", "24 h (1 min)"),
                                                   ("7d", "7 d (1 min)"), ("all", "all (10 min)")]]
     sig = [{"label": (de if lang == "de" else en), "value": k} for k, (en, de, _) in SIGNAL_GROUPS.items()]
     return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_meter"), className="crumb"),
                                                           html.H1(t(lang, "md_title"))])]),
             html.Div(className="controls", children=[
                 html.Label([t(lang, "meter"), dcc.Dropdown(opts, "R3105", id="md-meter", clearable=False, style={"minWidth": "280px"})]),
-                html.Label([t(lang, "range"), dcc.Dropdown(rng, "6h", id="md-range", clearable=False)]),
+                html.Label([t(lang, "range"), dcc.Dropdown(rng, "1h", id="md-range", clearable=False)]),
                 html.Label([t(lang, "signal"), dcc.Dropdown(sig, "p", id="md-signal", clearable=False, style={"minWidth": "220px"})]),
             ]),
             dcc.Loading(html.Div(id="md-body"), color=INK)]
@@ -487,11 +498,12 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Campus Power Monitor dashboard")
     ap.add_argument("--db", required=True, help="its.duckdb written by the analysis package")
     ap.add_argument("--analysis", help="folder of the analysis package (for health report and EN 50160)")
+    ap.add_argument("--live", help="campus_live.db from collector v1.1.0+ (usually in the synced sciebo folder)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8050)
     ap.add_argument("--debug", action="store_true")
     a = ap.parse_args(argv)
-    app = build_app(DataSource(a.db, a.analysis))
+    app = build_app(DataSource(a.db, a.analysis, a.live))
     print(f"Dashboard: http://{a.host}:{a.port}  (Ctrl+C to stop)")
     app.run(host=a.host, port=a.port, debug=a.debug)
 
