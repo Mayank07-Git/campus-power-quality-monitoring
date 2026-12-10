@@ -32,7 +32,7 @@ import modbus_ro
 import sciebo_upload
 from store import DayStore, Plan
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 HERE = os.path.dirname(os.path.abspath(__file__))
 NAN = float("nan")
 LOCK_PORT = 47811                    # a second copy on the same PC cannot bind it and stops

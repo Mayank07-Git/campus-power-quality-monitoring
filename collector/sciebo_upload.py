@@ -57,6 +57,10 @@ def snapshot(src, dst):
     with d:
         s.backup(d)
     s.close()
+    # The copy for sciebo must not be in WAL mode: otherwise every reader on a laptop creates
+    # name.db-wal / name.db-shm next to it, and the sciebo desktop client uploads those into the
+    # shared folder (seen on 7 Dec 2026). Rollback mode: plain reading creates no extra files.
+    d.execute("PRAGMA journal_mode=DELETE")
     d.close()
     os.replace(tmp, dst)
     return dst

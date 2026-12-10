@@ -283,3 +283,10 @@ All files go into one folder (ours). Nothing is written to Group 2's folder any 
 - Test without restarting the collector: `py heartbeat.py --test`.
 - Sent: the signal and one text line ("5/5 meters online"). No measurement data, IP addresses or passwords.
   A failing signal is logged once (`ping_failed`) and never stops recording.
+
+## v1.5.3 (7 Dec 2026): no -wal/-shm files in sciebo
+
+- The hourly and final copies of the day file are uploaded in SQLite rollback mode (`journal_mode=DELETE`)
+  instead of WAL. Before, every reader on a laptop created `common_….db-wal` / `.db-shm` next to the synced
+  file, and the sciebo desktop client uploaded them into the shared folder. Day files uploaded before v1.5.3
+  stay in WAL mode; read them from a copy, or delete stray -wal/-shm files in sciebo.

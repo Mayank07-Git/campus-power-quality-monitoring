@@ -9,7 +9,7 @@ Install once:   pip install streamlit pandas plotly   (Streamlit 1.40 or newer)
 Start:          streamlit run starter_live.py -- --folder "C:/Users/<you>/sciebo/Lab Data for power quality"
 Then open http://localhost:8501 . The page reloads the data every 60 s.
 
-Each group copies this file and builds its own pages on top (EN 50160, NILM, forecasting ...).
+Each group copies this file and builds its own pages on top.
 """
 import argparse
 import gzip

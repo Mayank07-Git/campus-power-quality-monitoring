@@ -558,3 +558,27 @@ def test_heartbeat_config_optional_and_https_only(tmp_path):
         heartbeat.load(str(tmp_path / "b.ini"))
     (tmp_path / "c.ini").write_text("[healthcheck]\nalive_url = https://hc-ping.com/x/\nmeters_url =\n")
     assert heartbeat.load(str(tmp_path / "c.ini")) == {"alive_url": "https://hc-ping.com/x", "meters_url": ""}
+
+
+def test_uploaded_copy_creates_no_wal_files(tmp_path):
+    """v1.5.3: the copy uploaded to sciebo is in rollback mode, so readers create no -wal/-shm files."""
+    import sqlite3
+    import sciebo_upload
+    src = tmp_path / "src.db"
+    c = sqlite3.connect(src)
+    c.execute("PRAGMA journal_mode=WAL")
+    c.execute("CREATE TABLE t (x)")
+    c.execute("INSERT INTO t VALUES (1)")
+    c.commit()
+    out = tmp_path / "up"
+    out.mkdir()
+    sciebo_upload.snapshot(str(src), str(out / "copy.db"))
+    r = sqlite3.connect("file:%s?mode=ro" % (out / "copy.db"), uri=True)
+    assert r.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    assert r.execute("SELECT x FROM t").fetchone() == (1,)
+    r.close()
+    r = sqlite3.connect(out / "copy.db")              # also a normal (read-write) reader
+    r.execute("SELECT x FROM t").fetchone()
+    assert sorted(os.listdir(out)) == ["copy.db"]
+    r.close()
+    c.close()

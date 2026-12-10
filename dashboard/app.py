@@ -176,7 +176,7 @@ def page_overview(ds: DataSource, lang: str):
     peak_v = today.max() if len(today) else None
     peak_t = today.idxmax().strftime("%H:%M") if len(today) else "–"
     bl = ds.base_load(day)
-    base = bl.sum() if len(bl) == len(METERS) else None
+    base = bl.sum() if len(bl) == len(METERS) else None   # no data last night (or a meter missing) -> "–", not 0.0
     compl = ds.completeness_day(day)
     u = ds.series_10min(["u_l1n_v", "u_l2n_v", "u_l3n_v"], METERS, dt.datetime.combine(day, dt.time(0), TZ), last + dt.timedelta(minutes=1))
 
