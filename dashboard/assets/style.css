@@ -79,3 +79,24 @@ table.t td.num { text-align: right; }
 .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .controls label { font-size: 12px; font-weight: 600; color: var(--ink-3); display: flex; flex-direction: column; gap: 4px; min-width: 160px; }
 .foot { font-size: 12px; color: var(--ink-3); text-align: center; padding: 8px 0 24px; }
+
+/* stage 1 platform: sign-in, user, status page (phones), files */
+.who { display: inline-flex; gap: 6px; align-items: center; } .who a { color: var(--paper); }
+.login { max-width: 420px; } .login-card form { display: flex; flex-direction: column; gap: 12px; }
+.login-card label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.login-card input { font: inherit; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; min-height: 44px; }
+.btn { font: inherit; font-weight: 600; background: var(--ink); color: var(--paper); border: 0; border-radius: 8px; padding: 12px; min-height: 44px; cursor: pointer; }
+.bad-box { border-color: #E7B8B9; background: var(--bad-bg); color: var(--bad); }
+.status-head { border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 4px; font-size: 15px; }
+.status-head b { font-size: 20px; } .status-head.ok { background: var(--ok-bg); color: var(--ok); } .status-head.bad { background: var(--bad-bg); color: var(--bad); }
+.status-list { display: flex; flex-direction: column; gap: 8px; }
+.status-row { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+.status-row.off { border-color: #E7B8B9; background: var(--bad-bg); }
+.status-row small { color: var(--ink-3); }
+.status-vals { display: flex; flex-wrap: wrap; gap: 16px; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.status-vals small { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+ul.files { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+@media (max-width: 640px) {
+  .top-in { padding: 8px 12px; } .main { padding: 12px; } .nav a { padding: 0 10px; font-size: 13px; }
+  h1 { font-size: 20px; } .kpi { flex-basis: 140px; } .kpi .val { font-size: 22px; }
+}

@@ -60,3 +60,16 @@ There's an EN / DE switch at the top right; the choice is remembered in the brow
 creates `name.db-wal` / `name.db-shm` next to a file it opens, and the sciebo client uploads them into the shared
 folder. The live file is also read from a temporary copy. `--mirror off` restores the old behaviour.
 The mirror needs about as much disk as the day files (~300 MB per day).
+
+## Accounts and roles (stage 1 platform, 11 Dec 2026)
+- `python dashboard/users.py add <name> --role admin|team|professor|staff|guest` creates `dashboard/users.json`
+  (password hashes only; never commit it). `list`, `passwd`, `remove` as well.
+- Start with accounts: `python dashboard/live.py ... --users dashboard/users.json`. Without `--users` the dashboard
+  only serves this laptop (127.0.0.1) and refuses `--host 0.0.0.0`.
+- Roles: admin/team = everything; professor = everything except Admin; staff (IT, electricians) = Status,
+  Overview, Meter detail, Power quality, Reports & files; guest (other groups) = the same without NILM/Forecast/Admin.
+  Full `.db` day files only for admin, team, professor.
+- New pages: **Status** (phone view), **Reports & files** (EN 50160 week as HTML/PDF and CSV, READ_ME_FIRST guide,
+  day zips, live CSV). Downloads only come from the synced sciebo folder and only by fixed name patterns.
+- EN 50160 table: U 100 % now shows the lowest–highest 10-min mean of the week (limits 195.5–253 V).
+- Docker: see ../docs/DOCKER.md.

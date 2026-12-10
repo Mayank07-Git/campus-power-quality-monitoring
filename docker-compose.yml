@@ -1,0 +1,12 @@
+# Usage: see docs/DOCKER.md.   cp .env.example .env   (then set the two folders)
+services:
+  dashboard:
+    build: .
+    image: its-campus-dashboard
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8050:8050"          # this machine only; other devices via Tailscale or the server's HTTPS proxy
+    volumes:
+      - ${SCIEBO_DIR:?set SCIEBO_DIR in .env}:/data/sciebo:ro
+      - ${ANALYSIS_DIR:?set ANALYSIS_DIR in .env}:/analysis:ro
+      - ./state:/state

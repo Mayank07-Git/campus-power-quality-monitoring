@@ -1,0 +1,13 @@
+.git
+.venv
+**/__pycache__
+**/.pytest_cache
+*.db
+*.duckdb
+*.zip
+state/
+.env
+dashboard/users.json
+dashboard/live.log
+collector/sciebo.ini
+collector/data/

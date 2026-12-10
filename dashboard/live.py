@@ -150,6 +150,8 @@ def main(argv=None):
                          "folder (prevents .db-wal/.db-shm files in sciebo). 'off' = read the sciebo folder directly")
     ap.add_argument("--host", default="127.0.0.1", help="127.0.0.1 = only this laptop; 0.0.0.0 = others in the same network")
     ap.add_argument("--port", type=int, default=8050)
+    ap.add_argument("--users", help="users file (dashboard/users.py): everyone must sign in; needed for --host 0.0.0.0")
+    ap.add_argument("--secure-cookie", action="store_true", help="only when the dashboard is reached over HTTPS")
     a = ap.parse_args(argv)
 
     analysis = Path(a.analysis).expanduser().resolve()
@@ -160,6 +162,8 @@ def main(argv=None):
     if not Path(src).is_dir():
         sys.exit(f"Folder not found: {src}")
 
+    from app import open_users
+    users = open_users(a.users, a.host)              # stops early if other devices could reach it without a login
     live_path = a.live or str(Path(src) / "campus_live.db")
     ds = DataSource(db, str(analysis), live_path)
     mirror = None if a.mirror == "off" else str(Path(a.mirror).expanduser().resolve())
@@ -167,7 +171,7 @@ def main(argv=None):
                  mirror=mirror)
     up.once()                                          # first load before the dashboard starts
     up.start()
-    app = build_app(ds)
+    app = build_app(ds, users=users, files_dir=src, secure_cookie=a.secure_cookie)
     print(f"Dashboard: http://{a.host if a.host != '0.0.0.0' else '127.0.0.1'}:{a.port}  (Ctrl+C to stop)")
     try:
         app.run(host=a.host, port=a.port, debug=False)

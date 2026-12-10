@@ -1,0 +1,194 @@
+"""Login and roles for the Campus Power Monitor (stage 1 of the platform plan).
+
+Users live in a small JSON file (default: dashboard/users.json, never in git). Passwords are stored only as
+salted hashes (werkzeug: scrypt). Manage users with users.py:
+
+  python dashboard/users.py add mayank --role admin --name "Mayank"
+  python dashboard/users.py list
+
+Without a users file the dashboard runs as before, for this laptop only (127.0.0.1, no login).
+
+Roles and what they see
+  admin      everything, incl. Admin page and full day files (.db)
+  team       everything (group 3)
+  professor  all analysis pages incl. NILM lab and Forecast, reports and files
+  staff      IT and electricians: status (phone), overview, meter detail, power quality, reports
+  guest      other groups: overview, status, meter detail, power quality, reports (no NILM / Forecast / Admin)
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+
+from werkzeug.security import check_password_hash, generate_password_hash
+
+PAGES_ALL = ["/", "/status", "/meter", "/pq", "/nilm", "/forecast", "/files", "/admin"]
+ROLES = {
+    "admin": {"pages": PAGES_ALL, "db_files": True},
+    "team": {"pages": PAGES_ALL, "db_files": True},
+    "professor": {"pages": ["/", "/status", "/meter", "/pq", "/nilm", "/forecast", "/files"], "db_files": True},
+    "staff": {"pages": ["/status", "/", "/meter", "/pq", "/files"], "db_files": False},
+    "guest": {"pages": ["/", "/status", "/meter", "/pq", "/files"], "db_files": False},
+}
+LOCAL = {"user": "local", "name": "this laptop", "role": "admin"}     # no users file: old behaviour
+NAME_RE = re.compile(r"^[a-z0-9._-]{2,32}$")
+
+
+class Users:
+    def __init__(self, path: str | os.PathLike):
+        self.path = Path(path).expanduser()
+        self._lock = threading.Lock()
+        self.data = {"secret": secrets.token_hex(32), "users": {}}
+        if self.path.exists():
+            self.data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.data.setdefault("users", {})
+            self.data.setdefault("secret", secrets.token_hex(32))
+
+    def save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data, indent=2, sort_keys=True), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, self.path)
+
+    @property
+    def secret(self) -> str:
+        return self.data["secret"]
+
+    def add(self, user: str, password: str, role: str, name: str = ""):
+        if not NAME_RE.match(user):
+            raise ValueError("user name: 2-32 characters, lower-case letters, digits, . _ -")
+        if role not in ROLES:
+            raise ValueError("role must be one of: " + ", ".join(ROLES))
+        if len(password) < 10:
+            raise ValueError("password: at least 10 characters")
+        self.data["users"][user] = {"hash": generate_password_hash(password), "role": role, "name": name or user}
+
+    def remove(self, user: str):
+        self.data["users"].pop(user, None)
+
+    def check(self, user: str, password: str) -> dict | None:
+        u = self.data["users"].get((user or "").strip().lower())
+        if not u:
+            check_password_hash(generate_password_hash("x"), password or "")   # same time as a real check
+            return None
+        if not check_password_hash(u["hash"], password or ""):
+            return None
+        return {"user": user.strip().lower(), "name": u.get("name", user), "role": u["role"]}
+
+    def role_of(self, user: str) -> str | None:
+        u = self.data["users"].get(user)
+        return u["role"] if u else None
+
+
+class Throttle:
+    """At most 5 failed logins per address in 10 minutes."""
+
+    def __init__(self, limit=5, window=600):
+        self.limit, self.window, self.fails = limit, window, {}
+
+    def blocked(self, addr: str) -> bool:
+        now = time.time()
+        self.fails[addr] = [t for t in self.fails.get(addr, []) if now - t < self.window]
+        return len(self.fails[addr]) >= self.limit
+
+    def fail(self, addr: str):
+        self.fails.setdefault(addr, []).append(time.time())
+
+
+def allowed(role: str, path: str) -> bool:
+    return (path or "/") in ROLES.get(role, ROLES["guest"])["pages"]
+
+
+LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Campus Power Monitor – sign in</title>
+<link rel="stylesheet" href="/assets/style.css"></head><body>
+<header class="top"><div class="top-in"><div class="brand"><img src="/assets/bolt.svg" width="26" height="26" alt="">
+<div><b>Campus Power Monitor</b><small>TH Köln · Campus Gummersbach</small></div></div></div></header>
+<main class="main login"><section class="card login-card"><h1>Sign in</h1>
+<p class="muted">Access for invited people only. Ask group 3 for an account.</p>
+{error}<form method="post" action="/login">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="next" value="{next}">
+<label>User name<input name="user" autocomplete="username" autocapitalize="none" required></label>
+<label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+<button type="submit" class="btn">Sign in</button></form></section></main></body></html>"""
+
+
+def install(server, users: Users, secure_cookie: bool = False):
+    """Add /login, /logout and the guard to the Flask server under Dash."""
+    from flask import abort, redirect, request, session
+    from markupsafe import escape
+
+    server.secret_key = users.secret
+    server.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                         SESSION_COOKIE_SECURE=secure_cookie, PERMANENT_SESSION_LIFETIME=12 * 3600)
+    throttle = Throttle()
+    open_paths = ("/login", "/assets/style.css", "/assets/bolt.svg", "/_favicon.ico")
+
+    def page(error="", nxt="/"):
+        session.setdefault("csrf", secrets.token_hex(16))
+        err = f'<div class="empty bad-box">{escape(error)}</div>' if error else ""
+        return LOGIN_HTML.format(error=err, csrf=session["csrf"], next=escape(nxt))
+
+    @server.route("/login", methods=["GET", "POST"])
+    def login():
+        nxt = request.values.get("next", "/")
+        if not nxt.startswith("/") or nxt.startswith("//"):
+            nxt = "/"
+        if request.method == "GET":
+            return page(nxt=nxt)
+        addr = request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip()
+        if throttle.blocked(addr):
+            return page("Too many failed attempts. Try again in 10 minutes.", nxt), 429
+        if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "")):
+            return page("Session expired. Please try again.", nxt), 400
+        who = users.check(request.form.get("user", ""), request.form.get("password", ""))
+        if not who:
+            throttle.fail(addr)
+            time.sleep(1)
+            return page("Wrong user name or password.", nxt), 401
+        session.clear()
+        session.permanent = True
+        session.update(who)
+        return redirect(nxt)
+
+    @server.route("/logout")
+    def logout():
+        session.clear()
+        return redirect("/login")
+
+    @server.before_request
+    def guard():
+        p = request.path
+        if p in open_paths:
+            return None
+        user = session.get("user")
+        if user and users.role_of(user) != session.get("role"):   # removed or role changed: sign in again
+            session.clear()
+            user = None
+        if user:
+            return None
+        if request.method == "GET" and not p.startswith(("/_dash", "/_reload", "/assets", "/download", "/report")):
+            return redirect("/login?next=" + p)
+        abort(401)
+
+
+def current() -> dict:
+    """The signed-in user (or LOCAL when the dashboard runs without a users file)."""
+    try:
+        from flask import current_app, session
+        if not current_app.config.get("ITS_AUTH"):
+            return LOCAL
+        if session.get("user"):
+            return {"user": session["user"], "name": session.get("name", ""), "role": session.get("role", "guest")}
+    except RuntimeError:
+        pass
+    return {"user": "", "name": "", "role": "guest"}
