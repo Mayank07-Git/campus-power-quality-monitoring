@@ -144,6 +144,7 @@ def make(day_file, out_dir):
             "Made from %s (common collector %s) at %s UTC."
             % (os.path.basename(day_file), meta.get("version", "?"),
                dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")),
+        ] + (["SOURCE: " + meta["source"]] if meta.get("source") else []) + [
             "",
             "<meter>_1s.csv         every 1-s reading (66 values)",
             "<meter>_iharm_1s.csv   current harmonics every 1 s, column names by order (i_l1_h03_a = 3rd)",

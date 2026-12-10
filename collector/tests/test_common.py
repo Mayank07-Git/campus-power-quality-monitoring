@@ -582,3 +582,62 @@ def test_uploaded_copy_creates_no_wal_files(tmp_path):
     assert sorted(os.listdir(out)) == ["copy.db"]
     r.close()
     c.close()
+
+
+def test_import_group2_package(tmp_path):
+    """import_group2: group 2's CSV package -> our day file, matched by register, values and averages exact."""
+    import csv as _csv
+    import io as _io
+    import zipfile as _zip
+    import import_group2
+    import store
+    plans = [store.Plan("fast", 1, [dict(name="p_total_w", path="P", addr=1000, type="float", fmt="f", unit="W"),
+                                    dict(name="u_l1n_v", path="U", addr=1002, type="float", fmt="f", unit="V")]),
+             store.Plan("iharm", 1, [dict(name="i_l1_h01_a", path="I1", addr=1684, type="float", fmt="f", unit="A")],
+                        agg=("10min",)),
+             store.Plan("harmonics", 60, [dict(name="u_l1n_h01_v", path="H1", addr=2000, type="float", fmt="f", unit="V")],
+                        agg=("10min",))]
+    tpl = store.DayStore(str(tmp_path / "tpl"), plans, meta={"version": "1.5.3"}, min_free_gb=0, echo=lambda *a: None)
+    c = tpl.conn("2026-12-08")
+    c.commit()
+    c.close()
+    day0 = 1796342400                                   # 2026-12-04 00:00 UTC
+    pkg = tmp_path / "pq_seconds_2026-12-04.zip"
+    with _zip.ZipFile(pkg, "w") as z:
+        def w(name, header, rows):
+            s = _io.StringIO()
+            wr = _csv.writer(s)
+            wr.writerow(header)
+            wr.writerows(rows)
+            z.writestr("pq/" + name, s.getvalue())
+        w("meta.csv", ["key", "value"], [["day_utc", "2026-12-04"], ["version", "1s-1.8"]])
+        w("signals.csv", ["table", "layout", "position", "csv_column", "column", "format", "janitza_path", "register", "type"],
+          [["main_1s", 1, 0, "U_L1N_V", "x", "f", "U", 1002, "float"], ["main_1s", 1, 1, "P_total_W", "x", "f", "P", 1000, "float"],
+           ["harmonics_i", 1, 0, "I_L1_harm_0_A", "x", "f", "I1", 1684, "float"],
+           ["harmonics_u", 1, 0, "U_L1N_harm_0_V", "x", "f", "H1", 2000, "float"]])
+        w("main_1s.csv", ["meter", "ts", "time_utc", "time_berlin", "lag_ms", "U_L1N_V", "P_total_W"],
+          [["UMG 3.105", day0 + i, "", "", 50, 230 + i % 2, 1000 + i] for i in range(120)] +
+          [["UMG 2.215", day0, "", "", 50, 1, 1]] +                              # not released: dropped
+          [["UMG 3.105", day0 - 1, "", "", 50, 1, 1]])                           # other day: dropped
+        w("harmonics_i.csv", ["meter", "ts", "time_utc", "time_berlin", "lag_ms", "I_L1_harm_0_A"],
+          [["UMG 3.105", day0 + i, "", "", 50, "" if i == 3 else 5.0] for i in range(10)])
+        w("harmonics_u.csv", ["meter", "ts", "time_utc", "time_berlin", "lag_ms", "U_L1N_harm_0_V"],
+          [["UMG 3.105", day0, "", "", 3000, 229.5]])
+        w("status.csv", ["ts", "time_utc", "time_berlin", "meter", "connection", "event", "detail"],
+          [[day0 + 5, "", "", "UMG 3.105", "main", "online", "ok"], [day0 + 6, "", "", "UMG 2.215", "main", "offline", "x"]])
+    db, zp, counts = import_group2.convert(str(pkg), str(tmp_path / "tpl" / "common_2026-12-08.db"), str(tmp_path / "out"),
+                                           echo=lambda *a: None)
+    assert counts == {"R3105/fast": 120, "R3105/iharm": 10, "R3105/harmonics": 1}
+    con = sqlite3.connect(db)
+    assert con.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+    lay = [r[0] for r in con.execute("SELECT name FROM layouts WHERE plan='fast' ORDER BY idx")]
+    blob = con.execute("SELECT data FROM samples WHERE meter='R3105' AND layout LIKE 'fast%' AND ts_ms=?",
+                       ((day0 + 7) * 1000,)).fetchone()[0]
+    assert dict(zip(lay, store.unpack(blob))) == {"p_total_w": 1007.0, "u_l1n_v": 231.0}   # matched by register
+    assert con.execute("SELECT avg, n FROM agg_1min WHERE name='p_total_w' AND ts=?", (day0,)).fetchone() == (1029.5, 60)
+    assert con.execute("SELECT n FROM agg_10min WHERE name='i_l1_h01_a'").fetchone() == (9,)  # empty value skipped
+    assert "group 2" in dict(con.execute("SELECT key, value FROM meta"))["source"]
+    ev = [r[0] for r in con.execute("SELECT event FROM status ORDER BY ts")]
+    assert ev == ["imported", "online"]
+    con.close()
+    assert os.path.exists(zp) and sorted(os.listdir(tmp_path / "out")) == ["campus_day_2026-12-04.zip", "common_2026-12-04.db"]

@@ -53,3 +53,10 @@ There's an EN / DE switch at the top right; the choice is remembered in the brow
 - `data.py`: read-only DuckDB queries (short connections, so `update.sh` is never blocked)
 - `i18n.py`: English/German texts
 - `assets/style.css`: colours, fonts and cards from the design
+
+## Local mirror (since 7 Dec 2026)
+`live.py` never opens a database inside the synced sciebo folder. Every round it copies new or changed
+`common_*.db` files to `~/its_mirror` (option `--mirror`) and the ingest reads only that folder. Reason: SQLite
+creates `name.db-wal` / `name.db-shm` next to a file it opens, and the sciebo client uploads them into the shared
+folder. The live file is also read from a temporary copy. `--mirror off` restores the old behaviour.
+The mirror needs about as much disk as the day files (~300 MB per day).

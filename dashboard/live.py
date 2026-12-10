@@ -21,9 +21,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
+import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -33,11 +36,42 @@ from app import build_app  # noqa: E402
 from data import DataSource  # noqa: E402
 
 
+def mirror_day_files(src: str, dst: str, settle_s: float = 15.0) -> list[str]:
+    """Copy new or changed common_*.db files from the synced sciebo folder to a local folder.
+
+    Nothing ever opens a database inside the synced folder: SQLite would create name.db-wal / name.db-shm
+    next to it, and the sciebo desktop client would upload them into the shared folder (seen on 7 Dec 2026).
+    A plain file copy creates nothing there. Files changed in the last `settle_s` seconds are left for the
+    next round (the client may still be writing them). Returns the names copied."""
+    os.makedirs(dst, exist_ok=True)
+    copied = []
+    now = time.time()
+    for name in sorted(os.listdir(src)):
+        if not (name.startswith("common_") and name.endswith(".db")):
+            continue
+        s = os.path.join(src, name)
+        d = os.path.join(dst, name)
+        st = os.stat(s)
+        if now - st.st_mtime < settle_s:
+            continue
+        if os.path.exists(d):
+            dt_ = os.stat(d)
+            if dt_.st_size == st.st_size and int(dt_.st_mtime) == int(st.st_mtime):
+                continue
+        tmp = d + ".part"
+        shutil.copyfile(s, tmp)
+        os.utime(tmp, (st.st_atime, st.st_mtime))       # keep sciebo's time, so unchanged files stay skipped
+        os.replace(tmp, d)
+        copied.append(name)
+    return copied
+
+
 class Updater(threading.Thread):
     def __init__(self, ds: DataSource, src: str, db: str, analysis: Path, every: int, sync_ini: str | None, log: Path,
-                 plans: str = ""):
+                 plans: str = "", mirror: str | None = None):
         threading.Thread.__init__(self, name="updater", daemon=True)
         self.ds, self.src, self.db, self.analysis = ds, src, db, analysis
+        self.mirror = mirror                            # local copy of the day files; ingest reads only this
         self.every, self.sync_ini, self.log_path = every, sync_ini, log
         self.plans = plans
         self.stop = threading.Event()
@@ -62,7 +96,17 @@ class Updater(threading.Thread):
         if self.sync_ini:
             ok, out = self.run_step(["ingest/sciebo_sync.py", "--ini", self.sync_ini, "--dest", self.src], "sync", 1800)
             self.log("sync " + ("ok" if ok else "FAILED") + (": " + out.splitlines()[-1] if out else ""))
-        args = ["ingest/ingest.py", "--src", self.src, "--db", self.db]
+        source = self.src
+        if self.mirror:
+            try:
+                copied = mirror_day_files(self.src, self.mirror)
+                if copied:
+                    self.log("copied to local mirror: " + ", ".join(copied))
+            except OSError as exc:
+                self.log(f"mirror FAILED ({type(exc).__name__}: {exc}); retry next round")
+                return
+            source = self.mirror
+        args = ["ingest/ingest.py", "--src", source, "--db", self.db]
         if self.plans:
             args += ["--plans", self.plans]
         ok, out = self.run_step(args, "ingest", 1800)
@@ -101,6 +145,9 @@ def main(argv=None):
     ap.add_argument("--plans", default="core,fast,slow,harmonics,extra",
                     help="raw plans loaded into DuckDB (default skips iharm: 52 values/s would make DuckDB huge; "
                          "its 10-min averages are always loaded). Use 'all' for everything.")
+    ap.add_argument("--mirror", default="~/its_mirror",
+                    help="local folder for copies of the day files; ingest reads only these, never the synced sciebo "
+                         "folder (prevents .db-wal/.db-shm files in sciebo). 'off' = read the sciebo folder directly")
     ap.add_argument("--host", default="127.0.0.1", help="127.0.0.1 = only this laptop; 0.0.0.0 = others in the same network")
     ap.add_argument("--port", type=int, default=8050)
     a = ap.parse_args(argv)
@@ -115,7 +162,9 @@ def main(argv=None):
 
     live_path = a.live or str(Path(src) / "campus_live.db")
     ds = DataSource(db, str(analysis), live_path)
-    up = Updater(ds, src, db, analysis, a.every, a.sync_ini, HERE / "live.log", "" if a.plans == "all" else a.plans)
+    mirror = None if a.mirror == "off" else str(Path(a.mirror).expanduser().resolve())
+    up = Updater(ds, src, db, analysis, a.every, a.sync_ini, HERE / "live.log", "" if a.plans == "all" else a.plans,
+                 mirror=mirror)
     up.once()                                          # first load before the dashboard starts
     up.start()
     app = build_app(ds)

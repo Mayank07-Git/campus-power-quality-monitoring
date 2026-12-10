@@ -290,3 +290,10 @@ All files go into one folder (ours). Nothing is written to Group 2's folder any 
   instead of WAL. Before, every reader on a laptop created `common_….db-wal` / `.db-shm` next to the synced
   file, and the sciebo desktop client uploaded them into the shared folder. Day files uploaded before v1.5.3
   stay in WAL mode; read them from a copy, or delete stray -wal/-shm files in sciebo.
+
+## import_group2.py (10 Dec 2026): fill 4-6 Dec with group 2's recording
+- Converts group 2's `pq_seconds_YYYY-MM-DD.zip` into our `common_YYYY-MM-DD.db` + `campus_day_YYYY-MM-DD.zip`.
+- Matched by register address (both collectors read the same 310 registers); values and averages identical
+  to group 2's CSV (checked). Source written into meta, status ("imported") and the zip README.
+- `python collector/import_group2.py <zips> --template <one of our v1.5 day files> --out <folder>`
+- day_zip.py: README shows a SOURCE line when the day file's meta has one.
