@@ -1,0 +1,4 @@
+# tested with duckdb 1.1.3 / pandas 2.2.3 / numpy 2.1.3 and duckdb 2.0.1 / pandas 3.0.5 / numpy 2.5.3
+duckdb>=1.1.3
+pandas>=2.2
+numpy>=2.1

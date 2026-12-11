@@ -1,0 +1,7 @@
+# Windows batch files must keep CRLF line endings, or cmd misreads labels/goto
+*.bat text eol=crlf
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.ini.example text eol=lf
+*.html text eol=lf
