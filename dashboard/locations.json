@@ -1,0 +1,96 @@
+{
+  "_note": "Where each meter is. x and y: position on the plan picture, 0..1 from the left and from the top. supplies / area: the rooms behind each meter, to be filled in after the electricians (Thomas Richter, Carsten Röttger) confirm. Plan pictures are not in git: see docs/FLOORPLAN.md.",
+  "source": "Room list from facility management; positions read from the fire brigade plan TH Köln Campus Gummersbach, building A, 08/2021",
+  "plans": {
+    "A_2OG_1": {
+      "title": "Building A · 2nd floor (2. OG), part 1",
+      "file": "A_2OG_teil1.jpg",
+      "aspect": 0.411
+    },
+    "A_3OG_1": {
+      "title": "Building A · 3rd floor (3. OG), part 1",
+      "file": "A_3OG_teil1.jpg",
+      "aspect": 0.446
+    }
+  },
+  "meters": [
+    {
+      "id": "R2115",
+      "room": "2.115",
+      "building": "A",
+      "floor": "2. OG",
+      "plan": "A_2OG_1",
+      "x": 0.869,
+      "y": 0.65,
+      "place": "sub-distribution room next to stairs A6, beside 2114 Moderationsraum",
+      "released": true,
+      "supplies": [],
+      "area": []
+    },
+    {
+      "id": "R2239",
+      "room": "2.239",
+      "building": "A",
+      "floor": "2. OG",
+      "plan": "A_2OG_1",
+      "x": 0.343,
+      "y": 0.339,
+      "place": "sub-distribution room next to stairs A2, corridor F208",
+      "released": true,
+      "supplies": [],
+      "area": []
+    },
+    {
+      "id": "R2215",
+      "room": "2.215",
+      "building": "A",
+      "floor": "2. OG",
+      "plan": "A_2OG_1",
+      "x": 0.504,
+      "y": 0.179,
+      "place": "room 2.215",
+      "released": false,
+      "supplies": [],
+      "area": []
+    },
+    {
+      "id": "R3105",
+      "room": "3.105",
+      "building": "A",
+      "floor": "3. OG",
+      "plan": "A_3OG_1",
+      "x": 0.883,
+      "y": 0.779,
+      "place": "sub-distribution room next to stairs A6, beside Steinmüller-Babcock-Hörsaal",
+      "released": true,
+      "supplies": [],
+      "area": []
+    },
+    {
+      "id": "R3214",
+      "room": "3.214",
+      "building": "A",
+      "floor": "3. OG",
+      "plan": "A_3OG_1",
+      "x": 0.61,
+      "y": 0.179,
+      "place": "sub-distribution room next to stairs A3, corridor F306",
+      "released": true,
+      "supplies": [],
+      "area": []
+    },
+    {
+      "id": "R3236",
+      "room": "3.236",
+      "building": "A",
+      "floor": "3. OG",
+      "plan": "A_3OG_1",
+      "x": 0.339,
+      "y": 0.345,
+      "place": "sub-distribution room next to stairs A2, corridor F307",
+      "released": true,
+      "supplies": [],
+      "area": []
+    }
+  ]
+}

@@ -151,6 +151,7 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1", help="127.0.0.1 = only this laptop; 0.0.0.0 = others in the same network")
     ap.add_argument("--port", type=int, default=8050)
     ap.add_argument("--users", help="users file (dashboard/users.py): everyone must sign in; needed for --host 0.0.0.0")
+    ap.add_argument("--plans-dir", help="folder with the floor plan pictures (default ~/its_plans)")
     ap.add_argument("--secure-cookie", action="store_true", help="only when the dashboard is reached over HTTPS")
     a = ap.parse_args(argv)
 
@@ -171,7 +172,7 @@ def main(argv=None):
                  mirror=mirror)
     up.once()                                          # first load before the dashboard starts
     up.start()
-    app = build_app(ds, users=users, files_dir=src, secure_cookie=a.secure_cookie)
+    app = build_app(ds, users=users, files_dir=src, secure_cookie=a.secure_cookie, plans_dir=a.plans_dir)
     print(f"Dashboard: http://{a.host if a.host != '0.0.0.0' else '127.0.0.1'}:{a.port}  (Ctrl+C to stop)")
     try:
         app.run(host=a.host, port=a.port, debug=False)
