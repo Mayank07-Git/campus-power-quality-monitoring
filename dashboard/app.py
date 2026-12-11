@@ -99,7 +99,7 @@ def table(df: pd.DataFrame, num_cols=(), verdict_cols=()):
 
 # =============================================================================================
 def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str | None = None,
-              secure_cookie: bool = False, plans_dir: str | None = None) -> Dash:
+              secure_cookie: bool = False) -> Dash:
     app = Dash(__name__, title="Campus Power Monitor", external_stylesheets=[FONT], suppress_callback_exceptions=True,
                meta_tags=[{"name": "viewport", "content": "width=device-width, initial-scale=1"}])
     pages = [("/", "nav_overview"), ("/status", "nav_status"), ("/meter", "nav_meter"), ("/plan", "nav_plan"),
@@ -109,8 +109,6 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
     if users is not None:
         auth.install(server, users, secure_cookie)
     install_files(server, ds, files_dir)
-    plan_folder = floorplan.plans_dir(plans_dir)
-    install_plan_images(server, plan_folder)
 
     app.layout = html.Div([
         dcc.Location(id="url"),
@@ -171,7 +169,7 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
             if path == "/files":
                 return page_files(ds, lang, files_dir, me)
             if path == "/plan":
-                return page_plan(ds, lang, plan_folder)
+                return page_plan(ds, lang)
             if ds.last_time() is None:
                 return html.Div(t(lang, "no_data"), className="empty")
             page = {"/meter": page_meter, "/pq": page_pq, "/nilm": page_nilm, "/forecast": page_forecast,
@@ -188,26 +186,12 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
 
     @app.callback(Output("plan-fig", "figure"), Input("plan-floor", "value"), State("lang", "data"))
     def plan_floor(key, lang):
-        return plan_fig(ds, key, plan_folder)
+        return plan_fig(ds, key)
 
     return app
 
 
 # =============================================================================================
-def install_plan_images(server, folder):
-    """Serves the plan pictures listed in locations.json, nothing else (login required like every page)."""
-    from flask import abort, send_file
-
-    @server.route("/plan-image/<key>")
-    def plan_image(key):
-        if not auth.allowed(auth.current()["role"], "/plan"):
-            abort(404)
-        p = floorplan.plan_image_path(floorplan.load_locations(), key, folder)
-        if p is None:
-            abort(404)
-        return send_file(p, max_age=3600)
-
-
 def plan_now(ds: DataSource) -> tuple[dict, set]:
     """Power now (kW, 1-min mean) and the set of meters with data in the last 5 minutes."""
     lm = ds.latest_minute()
@@ -218,17 +202,18 @@ def plan_now(ds: DataSource) -> tuple[dict, set]:
     return kw, online
 
 
-def plan_fig(ds: DataSource, key: str | None, folder) -> go.Figure:
-    loc = floorplan.load_locations()
-    key = key if key in loc["plans"] else next(iter(loc["plans"]))
+def plan_fig(ds: DataSource, key: str | None) -> go.Figure:
+    fl = floorplan.load_floors()
+    loc = floorplan.load_locations(floors=fl)
+    key = key if key in fl["floors"] else next(iter(fl["floors"]))
     kw, online = plan_now(ds)
-    url = f"/plan-image/{key}" if floorplan.plan_image_path(loc, key, folder) else None
-    return floorplan.plan_figure(loc, key, kw, online, url)
+    return floorplan.plan_figure(loc, fl, key, kw, online)
 
 
-def page_plan(ds: DataSource, lang: str, folder):
-    loc = floorplan.load_locations()
-    first = next(iter(loc["plans"]))
+def page_plan(ds: DataSource, lang: str):
+    fl = floorplan.load_floors()
+    loc = floorplan.load_locations(floors=fl)
+    first = next(iter(fl["floors"]))
     kw, online = plan_now(ds)
     rows = []
     for m in loc["meters"]:
@@ -245,9 +230,9 @@ def page_plan(ds: DataSource, lang: str, folder):
                                                           html.H1(t(lang, "plan_title"))])]),
             html.P(t(lang, "plan_intro"), className="small"),
             card(t(lang, "plan_floor"), [
-                html.Label([t(lang, "plan_floor"), dcc.Dropdown([{"label": p["title"], "value": k} for k, p in loc["plans"].items()],
+                html.Label([t(lang, "plan_floor"), dcc.Dropdown([{"label": p["title"], "value": k} for k, p in fl["floors"].items()],
                                                                 first, id="plan-floor", clearable=False, style={"minWidth": "320px"})]),
-                dcc.Graph(id="plan-fig", figure=plan_fig(ds, first, folder),
+                dcc.Graph(id="plan-fig", figure=plan_fig(ds, first),
                           config={"displaylogo": False, "responsive": True, "scrollZoom": True})]),
             card(t(lang, "plan_list"), [table(pd.DataFrame(rows))]),
             html.P(t(lang, "plan_note"), className="small")]
@@ -799,11 +784,10 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=8050)
     ap.add_argument("--users", help="users file (dashboard/users.py); with it, everyone must sign in")
     ap.add_argument("--files", help="folder offered on the Reports & files page (usually the synced sciebo folder)")
-    ap.add_argument("--plans-dir", help="folder with the floor plan pictures (default ~/its_plans)")
     ap.add_argument("--debug", action="store_true")
     a = ap.parse_args(argv)
     users = open_users(a.users, a.host)
-    app = build_app(DataSource(a.db, a.analysis, a.live), users=users, files_dir=a.files, plans_dir=a.plans_dir)
+    app = build_app(DataSource(a.db, a.analysis, a.live), users=users, files_dir=a.files)
     print(f"Dashboard: http://{a.host}:{a.port}  (Ctrl+C to stop)")
     app.run(host=a.host, port=a.port, debug=a.debug)
 

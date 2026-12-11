@@ -1,27 +1,24 @@
 # Floor plan page (`/plan`)
 
-Shows where each meter is, from the energy side (no network topology): one dot per meter in its
-sub-distribution room. Dot size = power now, green = data arriving, red = no data for 5 minutes,
-grey = not released (UMG 2.215).
+Energy view of building A, drawn in the dashboard's own style (schematic, not to scale; no network
+topology). Each meter is a dot in its sub-distribution room (amber), with a tag outside the building:
+power now, or "no data" / "not released". Rooms a meter supplies are tinted in its colour.
 
 ## Files
 
-| File | In git | What |
+| File | What | Change it when |
 |---|---|---|
-| `dashboard/locations.json` | yes | meter → room, floor, plan, position (x, y from 0 to 1), supplied rooms, highlighted area |
-| `dashboard/floorplan.py` | yes | small functions: read and check the file, draw one floor |
-| plan pictures (`A_2OG_teil1.jpg`, `A_3OG_teil1.jpg`) | **no** | crops of the fire brigade plan, building A, 08/2021 |
+| `dashboard/floors.json` | the drawing: rooms per row, corridors, stairs, atria (traced once from the fire brigade plan, 08/2021) | a room is missing or a new floor is added |
+| `dashboard/locations.json` | the meters: room, floor, `supplies` (rooms behind each meter) | the electricians confirm the supplied rooms |
+| `dashboard/floorplan.py` | small functions that read both files and draw one floor | rarely |
 
-The pictures stay out of git: they are internal fire brigade plans. Put them in `~/its_plans`
-(or pass `--plans-dir`). Without them the page still works and draws a plain outline.
+No plan pictures are used, so nothing from the internal fire brigade plan is shipped.
 
 ## Filling in the supplied rooms
 
-When the electricians (Thomas Richter, Carsten Röttger) confirm which rooms each meter supplies:
+When Thomas Richter or Carsten Röttger confirm which rooms each meter supplies:
 
-1. Add the room numbers to `"supplies"`, e.g. `["2.201", "2.202", "2.203"]`.
-2. Optional: add `"area"`, a list of corner points `[[x, y], ...]` (0 to 1, from the left and from the top of
-   the picture). The page then highlights that area in the meter's colour.
-3. Run `python -m pytest -q tests/test_floorplan.py` and restart the dashboard.
+1. Add the room numbers to the meter's `"supplies"` in `locations.json`, e.g. `["3.101", "3.102", "3.103"]`.
+2. Run `python -m pytest -q tests/test_floorplan.py`, then restart the dashboard.
 
-Only this file changes, not the code.
+Only the file changes, not the code.
