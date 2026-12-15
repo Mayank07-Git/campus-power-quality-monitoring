@@ -240,7 +240,12 @@ collector/maps/core_equivalents.csv
 collector/maps/check_*.csv
 dashboard/live.log
 
+# dashboard accounts (password hashes + session secret)
 dashboard/users.json
 dashboard/users.tmp
 state/
 .env
+
+# floor plan pictures (fire brigade plans, internal)
+its_plans/
+*.plan.jpg

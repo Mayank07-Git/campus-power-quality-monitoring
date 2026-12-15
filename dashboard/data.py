@@ -296,12 +296,26 @@ class DataSource:
     def _import(self, sub: str, module: str):
         if not self.analysis_dir:
             return None
-        path = str(self.analysis_dir / sub)
-        if path not in sys.path:
-            sys.path.insert(0, path)
+        # Load the file from THIS analysis folder by its path, under a private name.
+        # A plain import could return a module of the same name that something else
+        # (e.g. the analysis package's own tests) already loaded from another folder.
+        path = Path(self.analysis_dir) / sub / f"{module}.py"
+        key = f"_its_analysis_{sub}_{module}"
+        mod = sys.modules.get(key)
+        if mod is not None and getattr(mod, "__file__", None) == str(path):
+            return mod
+        folder = str(path.parent)
+        if folder not in sys.path:  # for imports between the package's own files
+            sys.path.insert(0, folder)
         try:
-            return __import__(module)
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(key, path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[key] = mod
+            spec.loader.exec_module(mod)
+            return mod
         except Exception:
+            sys.modules.pop(key, None)
             return None
 
     def health(self, days=7):

@@ -19,6 +19,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, ctx, dcc, html
 
 import auth
+import floorplan
 from data import HARMONIC_LIMITS, JANITZA, METERS, TZ, DataSource
 from i18n import t
 
@@ -101,8 +102,8 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
               secure_cookie: bool = False) -> Dash:
     app = Dash(__name__, title="Campus Power Monitor", external_stylesheets=[FONT], suppress_callback_exceptions=True,
                meta_tags=[{"name": "viewport", "content": "width=device-width, initial-scale=1"}])
-    pages = [("/", "nav_overview"), ("/status", "nav_status"), ("/meter", "nav_meter"), ("/pq", "nav_pq"),
-             ("/nilm", "nav_nilm"), ("/forecast", "nav_forecast"), ("/files", "nav_files"), ("/admin", "nav_admin")]
+    pages = [("/", "nav_overview"), ("/status", "nav_status"), ("/meter", "nav_meter"), ("/plan", "nav_plan"),
+             ("/pq", "nav_pq"), ("/nilm", "nav_nilm"), ("/forecast", "nav_forecast"), ("/files", "nav_files"), ("/admin", "nav_admin")]
     server = app.server
     server.config["ITS_AUTH"] = users is not None
     if users is not None:
@@ -167,6 +168,8 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         try:
             if path == "/files":
                 return page_files(ds, lang, files_dir, me)
+            if path == "/plan":
+                return page_plan(ds, lang)
             if ds.last_time() is None:
                 return html.Div(t(lang, "no_data"), className="empty")
             page = {"/meter": page_meter, "/pq": page_pq, "/nilm": page_nilm, "/forecast": page_forecast,
@@ -181,7 +184,58 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
     def meter_body(meter, rng, group, lang):
         return meter_detail_body(ds, lang, meter or "R3105", rng or "1h", group or "p")
 
+    @app.callback(Output("plan-fig", "figure"), Input("plan-floor", "value"), State("lang", "data"))
+    def plan_floor(key, lang):
+        return plan_fig(ds, key)
+
     return app
+
+
+# =============================================================================================
+def plan_now(ds: DataSource) -> tuple[dict, set]:
+    """Power now (kW, 1-min mean) and the set of meters with data in the last 5 minutes."""
+    lm = ds.latest_minute()
+    seen = ds.last_seen()
+    now = pd.Timestamp.now(tz=TZ)
+    online = {m for m in METERS if m in seen.index and (now - seen.loc[m, "t"]).total_seconds() < 300}
+    kw = {m: lm.loc[m].get("p_total_w", float("nan")) / 1000 for m in METERS if m in lm.index}
+    return kw, online
+
+
+def plan_fig(ds: DataSource, key: str | None) -> go.Figure:
+    fl = floorplan.load_floors()
+    loc = floorplan.load_locations(floors=fl)
+    key = key if key in fl["floors"] else next(iter(fl["floors"]))
+    kw, online = plan_now(ds)
+    return floorplan.plan_figure(loc, fl, key, kw, online)
+
+
+def page_plan(ds: DataSource, lang: str):
+    fl = floorplan.load_floors()
+    loc = floorplan.load_locations(floors=fl)
+    first = next(iter(fl["floors"]))
+    kw, online = plan_now(ds)
+    rows = []
+    for m in loc["meters"]:
+        if not m.get("released", True):
+            state = t(lang, "plan_not_released")
+        elif m["id"] in online:
+            state = f"{kw.get(m['id'], float('nan')):.1f} kW"
+        else:
+            state = t(lang, "st_offline")
+        rows.append({"Meter": m["id"], t(lang, "plan_room"): m["room"], t(lang, "plan_floor"): m["floor"],
+                     t(lang, "plan_now"): state,
+                     t(lang, "plan_supplies"): ", ".join(m.get("supplies") or []) or t(lang, "plan_unconfirmed")})
+    return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_plan"), className="crumb"),
+                                                          html.H1(t(lang, "plan_title"))])]),
+            html.P(t(lang, "plan_intro"), className="small"),
+            card(t(lang, "plan_floor"), [
+                html.Label([t(lang, "plan_floor"), dcc.Dropdown([{"label": p["title"], "value": k} for k, p in fl["floors"].items()],
+                                                                first, id="plan-floor", clearable=False, style={"minWidth": "320px"})]),
+                dcc.Graph(id="plan-fig", figure=plan_fig(ds, first),
+                          config={"displaylogo": False, "responsive": True, "scrollZoom": True})]),
+            card(t(lang, "plan_list"), [table(pd.DataFrame(rows))]),
+            html.P(t(lang, "plan_note"), className="small")]
 
 
 # =============================================================================================

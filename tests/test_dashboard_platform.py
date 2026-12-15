@@ -167,6 +167,18 @@ def test_status_page_and_en50160_report(env):
     assert "195.5–253" in pq and "0.67" in pq
 
 
+def test_analysis_loaded_from_its_own_folder(env, monkeypatch):
+    """A module with the same name loaded earlier (e.g. by the analysis package's own tests) must not be used."""
+    import types
+    _app, ds, _tmp = env
+    wrong = types.ModuleType("en50160_weekly")
+    wrong.weekly_table = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("wrong module"))
+    monkeypatch.setitem(sys.modules, "en50160_weekly", wrong)
+    en = ds._import("en50160", "en50160_weekly")
+    assert en is not None and en is not wrong
+    assert str(ds.analysis_dir) in en.__file__
+
+
 def test_local_mode_and_guard(env, tmp_path):
     _app, ds, _tmp = env
     local = dash_app.build_app(ds, users=None, files_dir=None)

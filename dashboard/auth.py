@@ -28,13 +28,13 @@ from pathlib import Path
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-PAGES_ALL = ["/", "/status", "/meter", "/pq", "/nilm", "/forecast", "/files", "/admin"]
+PAGES_ALL = ["/", "/status", "/meter", "/plan", "/pq", "/nilm", "/forecast", "/files", "/admin"]
 ROLES = {
     "admin": {"pages": PAGES_ALL, "db_files": True},
     "team": {"pages": PAGES_ALL, "db_files": True},
-    "professor": {"pages": ["/", "/status", "/meter", "/pq", "/nilm", "/forecast", "/files"], "db_files": True},
-    "staff": {"pages": ["/status", "/", "/meter", "/pq", "/files"], "db_files": False},
-    "guest": {"pages": ["/", "/status", "/meter", "/pq", "/files"], "db_files": False},
+    "professor": {"pages": ["/", "/status", "/meter", "/plan", "/pq", "/nilm", "/forecast", "/files"], "db_files": True},
+    "staff": {"pages": ["/status", "/", "/meter", "/plan", "/pq", "/files"], "db_files": False},
+    "guest": {"pages": ["/", "/status", "/meter", "/plan", "/pq", "/files"], "db_files": False},
 }
 LOCAL = {"user": "local", "name": "this laptop", "role": "admin"}     # no users file: old behaviour
 NAME_RE = re.compile(r"^[a-z0-9._-]{2,32}$")

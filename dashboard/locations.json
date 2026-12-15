@@ -1,0 +1,66 @@
+{
+  "_note": "Where each meter is. 'supplies': room numbers behind each meter, filled in after the electricians (Thomas Richter, Carsten Röttger) confirm; those rooms are then shaded in the meter's colour. Drawing of the floors: floors.json.",
+  "source": "Room list from facility management; rooms located on the fire brigade plan TH Köln Campus Gummersbach, building A, 08/2021",
+  "meters": [
+    {
+      "id": "R2115",
+      "room": "2.115",
+      "building": "A",
+      "floor": "2. OG",
+      "plan": "A_2OG",
+      "place": "sub-distribution room next to stairs A6, beside 2114 Moderationsraum",
+      "released": true,
+      "supplies": []
+    },
+    {
+      "id": "R2239",
+      "room": "2.239",
+      "building": "A",
+      "floor": "2. OG",
+      "plan": "A_2OG",
+      "place": "sub-distribution room next to stairs A2, corridor F208",
+      "released": true,
+      "supplies": []
+    },
+    {
+      "id": "R2215",
+      "room": "2.215",
+      "building": "A",
+      "floor": "2. OG",
+      "plan": "A_2OG",
+      "place": "room 2.215",
+      "released": false,
+      "supplies": []
+    },
+    {
+      "id": "R3105",
+      "room": "3.105",
+      "building": "A",
+      "floor": "3. OG",
+      "plan": "A_3OG",
+      "place": "sub-distribution room next to stairs A6, beside Steinmüller-Babcock-Hörsaal",
+      "released": true,
+      "supplies": []
+    },
+    {
+      "id": "R3214",
+      "room": "3.214",
+      "building": "A",
+      "floor": "3. OG",
+      "plan": "A_3OG",
+      "place": "sub-distribution room next to stairs A3, corridor F306",
+      "released": true,
+      "supplies": []
+    },
+    {
+      "id": "R3236",
+      "room": "3.236",
+      "building": "A",
+      "floor": "3. OG",
+      "plan": "A_3OG",
+      "place": "sub-distribution room next to stairs A2, corridor F307",
+      "released": true,
+      "supplies": []
+    }
+  ]
+}
