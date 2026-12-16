@@ -2,6 +2,11 @@
 
 Every function opens a short read-only connection, so the dashboard never blocks update.sh /
 update.bat. Times in the database are naive UTC; everything returned here is Europe/Berlin.
+
+Slow results (EN 50160 tables, health report) are never computed inside a page request: one
+background thread computes each of them, pages show the last result (or "being prepared").
+Optional limits per connection (useful on a Raspberry Pi):
+  ITS_DUCKDB_MEMORY=3GB   ITS_DUCKDB_THREADS=2
 """
 from __future__ import annotations
 
@@ -12,6 +17,7 @@ import sqlite3
 import struct
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,6 +34,28 @@ UN = 230.0
 HARMONIC_LIMITS = {2: 2, 3: 5, 4: 1, 5: 6, 6: 0.5, 7: 5, 8: 0.5, 9: 1.5, 10: 0.5, 11: 3.5, 12: 0.5, 13: 3,
                    14: 0.5, 15: 0.5, 16: 0.5, 17: 2, 18: 0.5, 19: 1.5, 20: 0.5, 21: 0.5, 22: 0.5, 23: 1.5,
                    24: 0.5, 25: 1.5}
+
+
+class _Pending:
+    """Returned for a slow result that is still being computed in the background."""
+
+    def __repr__(self):
+        return "PENDING"
+
+    def __bool__(self):
+        return False
+
+
+PENDING = _Pending()
+
+
+def _duckdb_config() -> dict:
+    cfg = {}
+    if os.environ.get("ITS_DUCKDB_MEMORY"):
+        cfg["memory_limit"] = os.environ["ITS_DUCKDB_MEMORY"]
+    if os.environ.get("ITS_DUCKDB_THREADS"):
+        cfg["threads"] = int(os.environ["ITS_DUCKDB_THREADS"])
+    return cfg
 
 
 class LiveFile:
@@ -86,13 +114,20 @@ class DataSource:
         self.db_path = str(Path(db_path).expanduser())
         self.analysis_dir = Path(analysis_dir).expanduser() if analysis_dir else None
         self._cache: dict = {}
+        self._locks: dict = {}
+        self._locks_guard = threading.Lock()
+        self._heavy: dict = {}                        # key -> (time, value): slow results
+        self._heavy_running: set = set()
+        self._heavy_failed: dict = {}                 # key -> time of the last failure
+        self._heavy_lock = threading.Lock()
         self.live = LiveFile(live_path)
 
     # ---- basics -----------------------------------------------------------------------------
     def con(self):
+        cfg = _duckdb_config()
         for attempt in range(3):                      # the updater may hold the write lock for a moment
             try:
-                return duckdb.connect(self.db_path, read_only=True)
+                return duckdb.connect(self.db_path, read_only=True, config=cfg)
             except duckdb.IOException:
                 if attempt == 2:
                     raise
@@ -105,21 +140,85 @@ class DataSource:
         finally:
             c.close()
 
+    def _lock_for(self, key) -> threading.Lock:
+        with self._locks_guard:
+            return self._locks.setdefault(key, threading.Lock())
+
     def cached(self, key, fn, ttl=60):
         hit = self._cache.get(key)
         if hit and time.time() - hit[0] < ttl:
             return hit[1]
-        try:
-            val = fn()
-        except duckdb.IOException:
-            if hit:                                   # database busy (update running): show the last result
+        with self._lock_for(key):                     # one computation per key; other requests wait for it
+            hit = self._cache.get(key)
+            if hit and time.time() - hit[0] < ttl:
                 return hit[1]
-            raise
-        self._cache[key] = (time.time(), val)
-        return val
+            try:
+                val = fn()
+            except duckdb.IOException:
+                if hit:                               # database busy (update running): show the last result
+                    return hit[1]
+                raise
+            self._cache[key] = (time.time(), val)
+            return val
+
+    def heavy(self, key, fn, ttl=1800, retry_after=300, wait=0.0):
+        """A slow result: never computed in the caller's thread.
+
+        Returns the newest result, also while a fresh one is being computed after `ttl`,
+        or PENDING when there is none yet. At most one background thread per key.
+        `wait`: seconds to wait for a first result (holds no database connection while waiting)."""
+        now = time.time()
+        with self._heavy_lock:
+            hit = self._heavy.get(key)
+            stale = hit is None or now - hit[0] >= ttl
+            failed_recently = now - self._heavy_failed.get(key, 0) < retry_after
+            if stale and key not in self._heavy_running and not failed_recently:
+                self._heavy_running.add(key)
+                threading.Thread(target=self._run_heavy, args=(key, fn), name=f"heavy-{key}", daemon=True).start()
+        if hit:
+            return hit[1]
+        deadline = time.time() + wait
+        while time.time() < deadline and self.pending(key):
+            time.sleep(0.05)
+        with self._heavy_lock:
+            hit = self._heavy.get(key)
+        return hit[1] if hit else PENDING
+
+    def _run_heavy(self, key, fn):
+        try:
+            for attempt in range(3):
+                try:
+                    val = fn()
+                    break
+                except duckdb.IOException:            # update writing: try again a little later
+                    if attempt == 2:
+                        raise
+                    time.sleep(20)
+            with self._heavy_lock:
+                self._heavy[key] = (time.time(), val)
+                self._heavy_failed.pop(key, None)
+        except Exception as exc:                      # never kill the dashboard; show the error in the log
+            print(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  {key} failed: {type(exc).__name__}: {exc}",
+                  file=sys.stderr, flush=True)
+            with self._heavy_lock:
+                self._heavy_failed[key] = time.time()
+        finally:
+            with self._heavy_lock:
+                self._heavy_running.discard(key)
+
+    def heavy_age(self, key) -> float:
+        """Seconds since the slow result `key` was last computed (inf if never)."""
+        with self._heavy_lock:
+            hit = self._heavy.get(key)
+        return time.time() - hit[0] if hit else float("inf")
+
+    def pending(self, key=None) -> bool:
+        """True while the slow result `key` (any, if None) is being computed."""
+        with self._heavy_lock:
+            return bool(self._heavy_running) if key is None else key in self._heavy_running
 
     def clear(self):
-        """Called by live.py after new data was loaded."""
+        """Called by live.py after new data was loaded. Slow results stay until their ttl runs out."""
         self._cache.clear()
 
     @staticmethod
@@ -318,7 +417,7 @@ class DataSource:
             sys.modules.pop(key, None)
             return None
 
-    def health(self, days=7):
+    def health(self, days=7, wait=3.0):
         hr = self._import("ingest", "health_report")
         if hr is None:
             return None
@@ -328,9 +427,10 @@ class DataSource:
                 return hr.health_tables(c, days)
             finally:
                 c.close()
-        return self.cached(("health", days), f, 300)
+        return self.heavy(("health", days), f, ttl=600, wait=wait)
 
-    def en50160(self):
+    def en50160(self, wait=3.0):
+        """EN 50160 tables, or None (no analysis package) or PENDING (still being computed after `wait` s)."""
         en = self._import("en50160", "en50160_weekly")
         if en is None:
             return None
@@ -341,7 +441,7 @@ class DataSource:
                 return {"weekly": weekly, "summary": en.meter_summary(weekly), "events": en.event_list(c)}
             finally:
                 c.close()
-        return self.cached("en50160", f, 600)
+        return self.heavy("en50160", f, ttl=1800, wait=wait)
 
     def status_events(self, limit=40) -> pd.DataFrame:
         df = self.q("""SELECT ts_utc, meter_id, event, detail FROM status
