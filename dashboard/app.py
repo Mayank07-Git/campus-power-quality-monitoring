@@ -20,7 +20,7 @@ from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 
 import auth
 import floorplan
-from data import HARMONIC_LIMITS, JANITZA, METERS, PENDING, TZ, DataSource
+from data import HARMONIC_LIMITS, JANITZA, METERS, PENDING, TZ, DataSource, pick_week
 from i18n import t
 
 # Pages rebuilt only on navigation, not by the 60-s timer: they hold dropdowns (a rebuild resets them)
@@ -33,7 +33,16 @@ TXT = {
                   "de": "Diese Tabelle wird im Hintergrund berechnet (einige Minuten nach einem Neustart). "
                         "Die Seite füllt sich von selbst."},
     "password": {"en": "Password", "de": "Passwort"},
+    "p_now_note": {"en": "sum of the five meters, mean of the newest 10 s",
+                   "de": "Summe der fünf Zähler, Mittel der neuesten 10 s"},
+    "wk_complete": {"en": "last complete week", "de": "letzte vollständige Woche"},
+    "wk_running": {"en": "running week, preliminary: a verdict needs ≥ 90 % of the week, so it appears only "
+                         "after the week has ended",
+                   "de": "laufende Woche, vorläufig: ein Urteil braucht ≥ 90 % der Woche und erscheint daher erst "
+                         "nach Wochenende"},
 }
+
+LIVE_REFRESH_MS = 10_000          # header pill and Overview live values; the Pi fetches the live file every 10 s
 
 
 def tx(lang: str, key: str) -> str:
@@ -85,6 +94,21 @@ def kpi(label, value, unit, note):
                                                html.Span(note, className="note")])
 
 
+def power_kpi(lang, kw):
+    return kpi(t(lang, "k_power"), fmt(kw, 1), "kW", tx(lang, "p_now_note"))
+
+
+def live_chip(lang, ts):
+    """'Live: X min behind the meters'; assets/live_age.js recounts it every 5 s with the viewer's own clock."""
+    ts = pd.Timestamp(ts)
+    if ts.tzinfo is None:
+        ts = ts.tz_localize(TZ)
+    age = (pd.Timestamp.now(tz=TZ) - ts).total_seconds()
+    return html.Span(f"{t(lang, 'live')}: {age / 60:.1f} min {t(lang, 'behind')}", className="chip ok live-age",
+                     **{"data-ts": str(int(ts.timestamp() * 1000)), "data-label": t(lang, "live"),
+                        "data-behind": t(lang, "behind")})
+
+
 def card(title, children, right=None, cls="card"):
     head = [html.H2(title)] + ([html.Span(right, className="small")] if right else [])
     return html.Section(className=cls, children=[html.Div(head, className="card-head")] + list(children))
@@ -130,6 +154,7 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         dcc.Location(id="url"),
         dcc.Store(id="lang", storage_type="local", data="en"),
         dcc.Interval(id="tick", interval=60_000),
+        dcc.Interval(id="fast", interval=LIVE_REFRESH_MS),
         html.Header(className="top", children=html.Div(className="top-in", children=[
             html.Div(className="brand", children=[
                 html.Img(src=app.get_asset_url("bolt.svg"), width=26, height=26, alt=""),
@@ -151,8 +176,7 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         return {"btn-en": "en", "btn-de": "de"}.get(ctx.triggered_id, cur)
 
     @app.callback(Output("nav", "children"), Output("brand", "children"), Output("campus", "children"),
-                  Output("data-until", "children"), Output("btn-en", "className"), Output("btn-de", "className"),
-                  Output("who", "children"),
+                  Output("btn-en", "className"), Output("btn-de", "className"), Output("who", "children"),
                   Input("url", "pathname"), Input("lang", "data"), Input("tick", "n_intervals"))
     def header(path, lang, _n):
         me = auth.current()
@@ -161,17 +185,27 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         who = [] if me["user"] == "local" else [html.Span(f"{me['name']} · {me['role']}"), " ",
                                                  html.A(tx(lang, "password"), href="/password"), " ",
                                                  html.A(t(lang, "logout"), href="/logout")]
+        on = lambda x: "lang-btn on" if lang == x else "lang-btn"
+        return nav, t(lang, "brand"), t(lang, "campus"), on("en"), on("de"), who
+
+    @app.callback(Output("data-until", "children"), Input("lang", "data"), Input("fast", "n_intervals"))
+    def data_until(lang, _n):                         # every 10 s: only the live file's time (cheap), DuckDB if no live file
         try:
             live = ds.live_last()
-            last = ds.last_time()
             if live:
-                until = f"● {t(lang, 'live')} · {live:%H:%M:%S}"
-            else:
-                until = f"{t(lang, 'data_until')} {last:%a %d %b · %H:%M}" if last else t(lang, "no_data")
+                return f"● {t(lang, 'live')} · {live:%H:%M:%S}"
+            last = ds.last_time()
+            return f"{t(lang, 'data_until')} {last:%a %d %b · %H:%M}" if last else t(lang, "no_data")
         except duckdb.IOException:
-            until = t(lang, "db_busy")
-        on = lambda x: "lang-btn on" if lang == x else "lang-btn"
-        return nav, t(lang, "brand"), t(lang, "campus"), until, on("en"), on("de"), who
+            return no_update
+
+    @app.callback(Output("ov-pnow", "children"), Output("ov-live", "children"),
+                  Input("ov-fast", "n_intervals"), State("lang", "data"), prevent_initial_call=True)
+    def overview_live(_n, lang):                      # Overview only: newest total power and delay, from the live file
+        lp = ds.live_power_kw()
+        if lp is None:
+            return no_update, no_update
+        return power_kpi(lang, lp["kw"]), live_chip(lang, lp["ts"])
 
     last_pages = {}                                   # (path, lang) -> last good page, shown while the DB is busy
 
@@ -288,18 +322,14 @@ def page_overview(ds: DataSource, lang: str):
 
     chips = [html.Span(f"{reporting} {t(lang, 'reporting')}", className="chip ok" if reporting == 5 else "chip warn")]
     live = ds.live_last()
-    if live:
-        ts = pd.Timestamp(live)
-        if ts.tzinfo is None:
-            ts = ts.tz_localize(TZ)
-        age = (pd.Timestamp.now(tz=TZ) - ts).total_seconds()   # first guess; assets/live_age.js recounts it
-        chips.append(html.Span(                                  # with the viewer's own clock every 5 s
-            f"{t(lang, 'live')}: {age / 60:.1f} min {t(lang, 'behind')}", className="chip ok live-age",
-            **{"data-ts": str(int(ts.timestamp() * 1000)), "data-label": t(lang, "live"), "data-behind": t(lang, "behind")}))
-    else:
-        chips.append(html.Span(t(lang, "no_live"), className="chip warn"))
+    lp = ds.live_power_kw()
+    if lp is not None:
+        p_now = lp["kw"]                          # same value the 10-s refresh shows, so the tile does not jump
+    chips.append(html.Span(id="ov-live", style={"display": "contents"},
+                           children=live_chip(lang, live) if live else html.Span(t(lang, "no_live"), className="chip warn")))
     kpis = html.Section(className="kpis", children=[
-        kpi(t(lang, "k_power"), fmt(p_now, 1), "kW", t(lang, "k_power_note")),
+        html.Div(id="ov-pnow", style={"display": "contents"},
+                 children=power_kpi(lang, p_now) if lp is not None else kpi(t(lang, "k_power"), fmt(p_now, 1), "kW", t(lang, "k_power_note"))),
         kpi(t(lang, "k_energy"), fmt(e_today, 0), "kWh", t(lang, "k_energy_note")),
         kpi(t(lang, "k_peak"), fmt(peak_v, 1), "kW", peak_t),
         kpi(t(lang, "k_base"), fmt(base, 1), "kW", t(lang, "k_base_note")),
@@ -374,7 +404,8 @@ def page_overview(ds: DataSource, lang: str):
     return [html.Div(className="row", children=[html.Div([html.Nav(t(lang, "ov_crumb"), className="crumb"),
                                                           html.H1(t(lang, "ov_title"))]),
                                                 html.Div(chips, className="chips")]),
-            kpis, html.Div(className="grid", children=[chart, side, meters])]
+            kpis, html.Div(className="grid", children=[chart, side, meters]),
+            dcc.Interval(id="ov-fast", interval=LIVE_REFRESH_MS)]
 
 
 # =============================================================================================
@@ -487,8 +518,9 @@ EN_LABELS = {"voltage_95": "U 95 % (V)", "voltage_100": "U 100 % (V)", "frequenc
              "harmonic_h05": "h5 (%)", "harmonic_h15": "h15 (%)"}
 
 
-def en_week(ds: DataSource, en: dict | None = None) -> dict | None:
-    """Newest week of the EN 50160 summary, ready for the table and the report.
+def en_week(ds: DataSource, en: dict | None = None, which: str = "complete") -> dict | None:
+    """One week of the EN 50160 summary, ready for the table and the report: by default the last complete week
+    (data.pick_week), with which="current" the running week.
 
     Every cell shows the worst-phase 95th percentile, except U 100 %: there the lowest and highest 10-min mean
     of the week count (limits 195.5–253 V), so that cell shows min–max from the 10-min values."""
@@ -496,10 +528,9 @@ def en_week(ds: DataSource, en: dict | None = None) -> dict | None:
     if not en or en is PENDING or not len(en["summary"]):
         return None
     s = en["summary"]
-    wk = s["week_start"].max()
-    s = s[(s.week_start == wk) & s.param.isin(EN_KEEP)]
+    week = pick_week(s["week_start"], dt.datetime.now(TZ).date(), which)
+    s = s[(pd.to_datetime(s["week_start"]).dt.date == week) & s.param.isin(EN_KEEP)]
     hi = en["weekly"].groupby("param")["hi"].first()
-    week = pd.Timestamp(wk).date()
     start = dt.datetime.combine(week, dt.time(0), TZ)
     u = ds.series_10min(["u_l1n_v", "u_l2n_v", "u_l3n_v"], METERS, start, start + dt.timedelta(days=7))
     limits = {k: (f"≤ {hi.get(k):g}" if pd.notna(hi.get(k)) else "") for k in EN_KEEP}
@@ -526,6 +557,33 @@ def en_week(ds: DataSource, en: dict | None = None) -> dict | None:
     return {"week": week, "rows": rows, "limits": limits}
 
 
+def en_card(wk: dict, lang: str, label: str, report: bool):
+    """EN 50160 table of one week (see en_week)."""
+    keep = EN_KEEP
+    head = html.Tr([html.Th("meter")] + [html.Th(EN_LABELS[k]) for k in keep] + [html.Th("coverage")])
+    body = []
+    for m in METERS:
+        r = wk["rows"][m]
+        cells = [html.Td(m, className="mono")]
+        for k in keep:
+            c = r["cells"].get(k)
+            if c is None:
+                cells.append(html.Td("–")); continue
+            cells.append(html.Td([html.Span(c["text"], style={"fontWeight": 600, "color": "#9F1D20" if c["over"] else "#10232B"}),
+                                  html.Br(), html.Span(c["verdict"], className=f"verdict v-{c['verdict']}")], className="num"))
+        cells.append(html.Td(f"{r['coverage'] * 100:.0f} %", className="num"))
+        body.append(html.Tr(cells))
+    limrow = html.Tr([html.Td(t(lang, "limit"), className="small")] +
+                     [html.Td(wk["limits"].get(k, ""), className="num small") for k in keep] + [html.Td("")])
+    end = wk["week"] + dt.timedelta(days=6)
+    parts = [html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(body + [limrow])])),
+             html.P(t(lang, "en_cell"), className="small")]
+    if report:
+        parts.append(html.P([t(lang, "en_report"), " ", html.A("HTML", href="/report/en50160.html"), " · ",
+                             html.A("CSV", href="/report/en50160.csv")], className="small"))
+    return card(f"{t(lang, 'en_table')} · {wk['week']:%d %b}–{end:%d %b %Y} ({label})", parts)
+
+
 def page_pq(ds: DataSource, lang: str):
     out = [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_pq"), className="crumb"),
                                                          html.H1(t(lang, "pq_title"))])]),
@@ -536,29 +594,12 @@ def page_pq(ds: DataSource, lang: str):
     elif en is PENDING:
         out.append(html.Div(tx(lang, "preparing"), className="empty"))
     else:
-        wk = en_week(ds, en)
+        wk = en_week(ds, en)                        # last complete week: the one with verdicts
         if wk:
-            keep = EN_KEEP
-            head = html.Tr([html.Th("meter")] + [html.Th(EN_LABELS[k]) for k in keep] + [html.Th("coverage")])
-            body = []
-            for m in METERS:
-                r = wk["rows"][m]
-                cells = [html.Td(m, className="mono")]
-                for k in keep:
-                    c = r["cells"].get(k)
-                    if c is None:
-                        cells.append(html.Td("–")); continue
-                    cells.append(html.Td([html.Span(c["text"], style={"fontWeight": 600, "color": "#9F1D20" if c["over"] else "#10232B"}),
-                                          html.Br(), html.Span(c["verdict"], className=f"verdict v-{c['verdict']}")], className="num"))
-                cells.append(html.Td(f"{r['coverage'] * 100:.0f} %", className="num"))
-                body.append(html.Tr(cells))
-            limrow = html.Tr([html.Td(t(lang, "limit"), className="small")] +
-                             [html.Td(wk["limits"].get(k, ""), className="num small") for k in keep] + [html.Td("")])
-            out.append(card(f"{t(lang, 'en_table')} · week {wk['week']:%d %b %Y}",
-                            [html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(body + [limrow])])),
-                             html.P(t(lang, "en_cell"), className="small"),
-                             html.P([t(lang, "en_report"), " ", html.A("HTML", href="/report/en50160.html"), " · ",
-                                     html.A("CSV", href="/report/en50160.csv")], className="small")]))
+            out.append(en_card(wk, lang, tx(lang, "wk_complete"), report=True))
+        run = en_week(ds, en, which="current")       # running week below it, clearly marked as preliminary
+        if run and (not wk or run["week"] != wk["week"]):
+            out.append(en_card(run, lang, tx(lang, "wk_running"), report=False))
         ev = en["events"]
         out.append(card(t(lang, "events"), [table(ev) if len(ev) else html.Div(t(lang, "no_events"), className="empty")]))
 

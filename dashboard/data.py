@@ -58,6 +58,19 @@ def _duckdb_config() -> dict:
     return cfg
 
 
+def pick_week(week_starts, today: dt.date, which: str = "complete") -> dt.date | None:
+    """Week (its Monday) to show in the EN 50160 table.
+    complete: the newest week that has fully ended before `today` (a running week can never reach the 90 % coverage
+    a verdict needs, so it would show NO_DATA); the newest week if none has ended yet.  current: the newest week."""
+    ws = sorted({pd.Timestamp(w).date() for w in week_starts})
+    if not ws:
+        return None
+    if which == "current":
+        return ws[-1]
+    done = [w for w in ws if w + dt.timedelta(days=7) <= today]
+    return done[-1] if done else ws[-1]
+
+
 class LiveFile:
     """campus_live.db written by the collector (v1.1.0+) every minute: the last ~15 min of all readings.
     Synced by the sciebo client into the same folder as the day files. Read with sqlite3 (small file)."""
@@ -265,6 +278,21 @@ class DataSource:
             df = df.groupby("meter_id", as_index=False)["t"].max()
         df["t"] = self.to_local(df["t"])
         return df.set_index("meter_id")
+
+    def live_power_kw(self, seconds: int = 10) -> dict | None:
+        """Total active power of the five meters from the live file only (in memory, never DuckDB), so it is cheap
+        enough for a 10-s page refresh. Per meter: mean of its newest `seconds` of 1-s p_total_w values.
+        Returns {"kw", "meters", "ts"} (ts = newest reading, local time) or None without a fresh live file."""
+        lv = self.live.fresh()
+        if lv.empty:
+            return None
+        p = lv[lv["signal"] == "p_total_w"]
+        if p.empty:
+            return None
+        last = p.groupby("meter_id")["ts_utc"].transform("max")
+        per = p[p["ts_utc"] > last - pd.Timedelta(seconds=seconds)].groupby("meter_id")["value"].mean()
+        ts = pd.Timestamp(lv["ts_utc"].max()).tz_localize("UTC").tz_convert(TZ)
+        return {"kw": float(per.sum()) / 1000.0, "meters": int(len(per)), "ts": ts}
 
     # ---- latest values ----------------------------------------------------------------------
     def latest_minute(self) -> pd.DataFrame:
