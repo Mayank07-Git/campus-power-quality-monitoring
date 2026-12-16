@@ -8,6 +8,10 @@ salted hashes (werkzeug: scrypt). Manage users with users.py:
 
 Without a users file the dashboard runs as before, for this laptop only (127.0.0.1, no login).
 
+Temporary passwords: an account created or reset with a generated password is marked "must change".
+After signing in with it, the person sees only /password until they have chosen their own password.
+Everyone can change their password at /password (link in the header).
+
 Roles and what they see
   admin      everything, incl. Admin page and full day files (.db)
   team       everything (group 3)
@@ -45,10 +49,12 @@ class Users:
         self.path = Path(path).expanduser()
         self._lock = threading.Lock()
         self.data = {"secret": secrets.token_hex(32), "users": {}}
+        self._mtime = None
         if self.path.exists():
             self.data = json.loads(self.path.read_text(encoding="utf-8"))
             self.data.setdefault("users", {})
             self.data.setdefault("secret", secrets.token_hex(32))
+            self._mtime = self.path.stat().st_mtime
 
     def save(self):
         tmp = self.path.with_suffix(".tmp")
@@ -58,19 +64,67 @@ class Users:
         except OSError:
             pass
         os.replace(tmp, self.path)
+        self._mtime = self.path.stat().st_mtime
+
+    def reload(self):
+        """Read the file again (users.py may have changed it while the dashboard runs)."""
+        if self.path.exists():
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data.setdefault("users", {})
+            data.setdefault("secret", self.data["secret"])
+            self.data = data
+            self._mtime = self.path.stat().st_mtime
+
+    def refresh(self):
+        """Reload when users.py changed the file: new accounts, resets and role changes apply at once."""
+        try:
+            m = self.path.stat().st_mtime
+        except OSError:
+            return
+        if m != self._mtime:
+            with self._lock:
+                try:
+                    self.reload()
+                except (OSError, ValueError):         # half-written file: keep the current data
+                    pass
 
     @property
     def secret(self) -> str:
         return self.data["secret"]
 
-    def add(self, user: str, password: str, role: str, name: str = ""):
+    @staticmethod
+    def check_new_password(password: str):
+        if len(password) < 10:
+            raise ValueError("password: at least 10 characters")
+
+    def add(self, user: str, password: str, role: str, name: str = "", must_change: bool = False):
         if not NAME_RE.match(user):
             raise ValueError("user name: 2-32 characters, lower-case letters, digits, . _ -")
         if role not in ROLES:
             raise ValueError("role must be one of: " + ", ".join(ROLES))
-        if len(password) < 10:
-            raise ValueError("password: at least 10 characters")
+        self.check_new_password(password)
         self.data["users"][user] = {"hash": generate_password_hash(password), "role": role, "name": name or user}
+        if must_change:
+            self.data["users"][user]["must_change"] = True
+
+    def set_password(self, user: str, password: str):
+        """The person's own new password: stored and saved at once, the 'must change' mark removed."""
+        self.check_new_password(password)
+        with self._lock:
+            self.reload()
+            u = self.data["users"].get(user)
+            if not u:
+                raise KeyError(user)
+            u["hash"] = generate_password_hash(password)
+            u.pop("must_change", None)
+            self.save()
+
+    def expire(self, user: str):
+        """Ask for a new password at the next sign-in."""
+        self.data["users"][user]["must_change"] = True
+
+    def must_change(self, user: str) -> bool:
+        return bool(self.data["users"].get(user, {}).get("must_change"))
 
     def remove(self, user: str):
         self.data["users"].pop(user, None)
@@ -121,6 +175,21 @@ LOGIN_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
 <button type="submit" class="btn">Sign in</button></form></section></main></body></html>"""
 
+PASSWORD_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Campus Power Monitor – password</title>
+<link rel="stylesheet" href="/assets/style.css"></head><body>
+<header class="top"><div class="top-in"><div class="brand"><img src="/assets/bolt.svg" width="26" height="26" alt="">
+<div><b>Campus Power Monitor</b><small>TH Köln · Campus Gummersbach</small></div></div></div></header>
+<main class="main login"><section class="card login-card"><h1>{title}</h1>
+<p class="muted">{intro}</p>
+{error}<form method="post" action="/password">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="next" value="{next}">
+<label>Current password<input name="current" type="password" autocomplete="current-password" required></label>
+<label>New password (at least 10 characters)<input name="new" type="password" autocomplete="new-password" minlength="10" required></label>
+<label>Repeat new password<input name="repeat" type="password" autocomplete="new-password" minlength="10" required></label>
+<button type="submit" class="btn">Save password</button></form>
+<p class="small">{cancel}<a href="/logout">Sign out</a></p></section></main></body></html>"""
+
 
 def install(server, users: Users, secure_cookie: bool = False):
     """Add /login, /logout and the guard to the Flask server under Dash."""
@@ -138,14 +207,29 @@ def install(server, users: Users, secure_cookie: bool = False):
         err = f'<div class="empty bad-box">{escape(error)}</div>' if error else ""
         return LOGIN_HTML.format(error=err, csrf=session["csrf"], next=escape(nxt))
 
+    def pw_page(user, error="", nxt="/"):
+        session.setdefault("csrf", secrets.token_hex(16))
+        forced = users.must_change(user)
+        err = f'<div class="empty bad-box">{escape(error)}</div>' if error else ""
+        return PASSWORD_HTML.format(
+            title="Choose your own password" if forced else "Change password",
+            intro=("You signed in with a temporary password. Choose your own password to continue."
+                   if forced else "Enter your current password and a new one."),
+            error=err, csrf=session["csrf"], next=escape(nxt),
+            cancel="" if forced else f'<a href="{escape(nxt)}">Back</a> · ')
+
+    def safe_next(nxt):
+        return nxt if nxt.startswith("/") and not nxt.startswith("//") else "/"
+
+    def client():
+        return request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip()
+
     @server.route("/login", methods=["GET", "POST"])
     def login():
-        nxt = request.values.get("next", "/")
-        if not nxt.startswith("/") or nxt.startswith("//"):
-            nxt = "/"
+        nxt = safe_next(request.values.get("next", "/"))
         if request.method == "GET":
             return page(nxt=nxt)
-        addr = request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip()
+        addr = client()
         if throttle.blocked(addr):
             return page("Too many failed attempts. Try again in 10 minutes.", nxt), 429
         if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "")):
@@ -158,6 +242,38 @@ def install(server, users: Users, secure_cookie: bool = False):
         session.clear()
         session.permanent = True
         session.update(who)
+        if users.must_change(who["user"]):
+            return redirect("/password?next=" + nxt)
+        return redirect(nxt)
+
+    @server.route("/password", methods=["GET", "POST"])
+    def password():
+        user = session.get("user")
+        if not user or users.role_of(user) != session.get("role"):
+            return redirect("/login?next=/password")
+        nxt = safe_next(request.values.get("next", "/"))
+        if nxt == "/password":
+            nxt = "/"
+        if request.method == "GET":
+            return pw_page(user, nxt=nxt)
+        addr = client()
+        if throttle.blocked(addr):
+            return pw_page(user, "Too many failed attempts. Try again in 10 minutes.", nxt), 429
+        if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "")):
+            return pw_page(user, "Session expired. Please try again.", nxt), 400
+        cur, new, rep = (request.form.get(k, "") for k in ("current", "new", "repeat"))
+        if not users.check(user, cur):
+            throttle.fail(addr)
+            time.sleep(1)
+            return pw_page(user, "The current password is wrong.", nxt), 401
+        if new != rep:
+            return pw_page(user, "The two new passwords differ.", nxt), 400
+        if new == cur:
+            return pw_page(user, "Choose a password different from the current one.", nxt), 400
+        try:
+            users.set_password(user, new)
+        except ValueError as exc:
+            return pw_page(user, str(exc).capitalize() + ".", nxt), 400
         return redirect(nxt)
 
     @server.route("/logout")
@@ -167,6 +283,7 @@ def install(server, users: Users, secure_cookie: bool = False):
 
     @server.before_request
     def guard():
+        users.refresh()
         p = request.path
         if p in open_paths:
             return None
@@ -174,6 +291,10 @@ def install(server, users: Users, secure_cookie: bool = False):
         if user and users.role_of(user) != session.get("role"):   # removed or role changed: sign in again
             session.clear()
             user = None
+        if user and users.must_change(user) and p not in ("/password", "/logout"):
+            if request.method == "GET" and not p.startswith(("/_dash", "/_reload")):
+                return redirect("/password?next=" + p)
+            abort(403)                                            # temporary password: nothing else until changed
         if user:
             return None
         if request.method == "GET" and not p.startswith(("/_dash", "/_reload", "/assets", "/download", "/report")):

@@ -16,12 +16,28 @@ import re
 import duckdb
 import pandas as pd
 import plotly.graph_objects as go
-from dash import Dash, Input, Output, State, ctx, dcc, html
+from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 
 import auth
 import floorplan
-from data import HARMONIC_LIMITS, JANITZA, METERS, TZ, DataSource
+from data import HARMONIC_LIMITS, JANITZA, METERS, PENDING, TZ, DataSource
 from i18n import t
+
+# Pages rebuilt only on navigation, not by the 60-s timer: they hold dropdowns (a rebuild resets them)
+# or slow tables. A page still waiting for a slow result keeps refreshing until it is there.
+NO_TICK = ("/meter", "/plan", "/pq", "/admin", "/forecast", "/files")
+SLOW_KEY = {"/pq": "en50160", "/admin": ("health", 14)}
+TXT = {
+    "preparing": {"en": "This table is being calculated in the background (a few minutes after a restart). "
+                        "The page fills in by itself.",
+                  "de": "Diese Tabelle wird im Hintergrund berechnet (einige Minuten nach einem Neustart). "
+                        "Die Seite füllt sich von selbst."},
+    "password": {"en": "Password", "de": "Passwort"},
+}
+
+
+def tx(lang: str, key: str) -> str:
+    return TXT[key].get(lang, TXT[key]["en"])
 
 INK, INK2, INK3, LINE, ACCENT, LINK = "#10232B", "#3D4F57", "#5C6B70", "#E4E6E1", "#F0B429", "#A85A00"
 PHASE_COLORS = {"l1": "#10232B", "l2": "#A85A00", "l3": "#4C7A8A", "n": "#8A968F", "total": "#10232B"}
@@ -113,7 +129,7 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
     app.layout = html.Div([
         dcc.Location(id="url"),
         dcc.Store(id="lang", storage_type="local", data="en"),
-        dcc.Interval(id="tick", interval=30_000),
+        dcc.Interval(id="tick", interval=60_000),
         html.Header(className="top", children=html.Div(className="top-in", children=[
             html.Div(className="brand", children=[
                 html.Img(src=app.get_asset_url("bolt.svg"), width=26, height=26, alt=""),
@@ -143,6 +159,7 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         nav = [dcc.Link(t(lang, k), href=p, className="active" if (path or "/") == p else "")
                for p, k in pages if auth.allowed(me["role"], p)]
         who = [] if me["user"] == "local" else [html.Span(f"{me['name']} · {me['role']}"), " ",
+                                                 html.A(tx(lang, "password"), href="/password"), " ",
                                                  html.A(t(lang, "logout"), href="/logout")]
         try:
             live = ds.live_last()
@@ -162,6 +179,10 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
     def route(path, lang, _n):
         me = auth.current()
         path = path or "/"
+        if ctx.triggered_id == "tick" and path in NO_TICK:
+            key = SLOW_KEY.get(path)            # slow page: refresh while computing and once right after
+            if key is None or not (ds.pending(key) or ds.heavy_age(key) < 150):
+                return no_update
         if not auth.allowed(me["role"], path):
             first = auth.ROLES.get(me["role"], auth.ROLES["guest"])["pages"][0]
             return html.Div([t(lang, "not_allowed"), " ", dcc.Link(t(lang, "go_start"), href=first)], className="empty")
@@ -184,8 +205,9 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
     def meter_body(meter, rng, group, lang):
         return meter_detail_body(ds, lang, meter or "R3105", rng or "1h", group or "p")
 
-    @app.callback(Output("plan-fig", "figure"), Input("plan-floor", "value"), State("lang", "data"))
-    def plan_floor(key, lang):
+    @app.callback(Output("plan-fig", "figure"), Input("plan-floor", "value"), Input("tick", "n_intervals"),
+                  State("lang", "data"))
+    def plan_floor(key, _n, lang):                    # live kW every minute, floor choice kept
         return plan_fig(ds, key)
 
     return app
@@ -267,8 +289,13 @@ def page_overview(ds: DataSource, lang: str):
     chips = [html.Span(f"{reporting} {t(lang, 'reporting')}", className="chip ok" if reporting == 5 else "chip warn")]
     live = ds.live_last()
     if live:
-        age = (pd.Timestamp.now(tz=TZ) - pd.Timestamp(live)).total_seconds()
-        chips.append(html.Span(f"{t(lang, 'live')}: {age / 60:.1f} min {t(lang, 'behind')}", className="chip ok"))
+        ts = pd.Timestamp(live)
+        if ts.tzinfo is None:
+            ts = ts.tz_localize(TZ)
+        age = (pd.Timestamp.now(tz=TZ) - ts).total_seconds()   # first guess; assets/live_age.js recounts it
+        chips.append(html.Span(                                  # with the viewer's own clock every 5 s
+            f"{t(lang, 'live')}: {age / 60:.1f} min {t(lang, 'behind')}", className="chip ok live-age",
+            **{"data-ts": str(int(ts.timestamp() * 1000)), "data-label": t(lang, "live"), "data-behind": t(lang, "behind")}))
     else:
         chips.append(html.Span(t(lang, "no_live"), className="chip warn"))
     kpis = html.Section(className="kpis", children=[
@@ -466,7 +493,7 @@ def en_week(ds: DataSource, en: dict | None = None) -> dict | None:
     Every cell shows the worst-phase 95th percentile, except U 100 %: there the lowest and highest 10-min mean
     of the week count (limits 195.5–253 V), so that cell shows min–max from the 10-min values."""
     en = en or ds.en50160()
-    if not en or not len(en["summary"]):
+    if not en or en is PENDING or not len(en["summary"]):
         return None
     s = en["summary"]
     wk = s["week_start"].max()
@@ -506,6 +533,8 @@ def page_pq(ds: DataSource, lang: str):
     en = ds.en50160()
     if en is None:
         out.append(html.Div(t(lang, "en_missing"), className="empty"))
+    elif en is PENDING:
+        out.append(html.Div(tx(lang, "preparing"), className="empty"))
     else:
         wk = en_week(ds, en)
         if wk:
@@ -589,6 +618,8 @@ def page_admin(ds: DataSource, lang: str):
     h = ds.health(14)
     if h is None:
         out.append(html.Div(t(lang, "en_missing"), className="empty"))
+    elif h is PENDING:
+        out.append(html.Div(tx(lang, "preparing"), className="empty"))
     else:
         f = h["files"][["file_day", "file_name", "size_mb", "collector_versions", "readings", "ts_min", "ts_max"]]
         out.append(card(t(lang, "files"), [table(f.astype(str))]))
@@ -633,7 +664,7 @@ def may_download(role: str, name: str) -> bool:
 
 
 def report_table(ds: DataSource) -> tuple[pd.DataFrame, dict | None]:
-    wk = en_week(ds)
+    wk = en_week(ds, ds.en50160(wait=120))          # a download may wait for the first calculation
     if not wk:
         return pd.DataFrame(), None
     rows = []
@@ -682,6 +713,9 @@ def install_files(server, ds: DataSource, files_dir: str | None):
             abort(404)
         df, wk = report_table(ds)
         if wk is None:
+            if ds.pending("en50160"):
+                return Response("The EN 50160 report is being calculated. Please try again in a few minutes.",
+                                status=503, mimetype="text/plain")
             abort(404)
         name = f"EN50160_week_{wk['week']:%Y-%m-%d}"
         if fmt == "csv":
