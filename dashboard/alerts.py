@@ -132,6 +132,25 @@ def deviations(today: pd.DataFrame, band: pd.DataFrame, min_minutes: int = MIN_M
     return pd.DataFrame(out, columns=cols)
 
 
+MIN_CURRENT_THD = 2.0      # A: below this, THD-I in % says little (small current -> large %), so it does not count
+
+
+def drop_low_current_thd(devs: pd.DataFrame, today: pd.DataFrame, min_a: float = MIN_CURRENT_THD) -> pd.DataFrame:
+    """THD-I deviations only count when the phase current is at least min_a (newest 1-min value)."""
+    if devs.empty or today.empty:
+        return devs
+    last = today.sort_values("t").groupby(["meter_id", "signal"])["avg"].last()
+    keep = []
+    for r in devs.itertuples():
+        if r.signal.startswith("thd_i_"):
+            p = r.signal.split("_")[2]                                    # thd_i_l2_pct -> l2
+            cur = last.get((r.meter_id, f"i_{p}_a"))
+            keep.append(cur is not None and cur >= min_a)
+        else:
+            keep.append(True)
+    return devs[keep].reset_index(drop=True)
+
+
 def _phase(signal: str) -> str | None:
     for p in ("l1", "l2", "l3"):
         if f"_{p}_" in signal:

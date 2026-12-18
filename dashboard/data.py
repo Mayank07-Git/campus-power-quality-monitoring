@@ -396,7 +396,7 @@ class DataSource:
         hist = self.series_10min(list(al.BAND_SIGNALS) + ["p_total_w"], METERS, midnight - dt.timedelta(days=42), midnight)
         today = self.series_1min(list(al.BAND_SIGNALS), METERS, midnight, last + dt.timedelta(minutes=1))
         band = al.bands(hist[hist["signal"].isin(list(al.BAND_SIGNALS))], day)
-        devs = al.deviations(today, band)
+        devs = al.drop_low_current_thd(al.deviations(today, band), today)
         ready = set(band.loc[band["n_days"] >= al.MIN_DAYS, "meter_id"]) if len(band) else set()
         hard: dict[str, list[str]] = {}
         seen, lm = self.last_seen(), self.latest_minute()

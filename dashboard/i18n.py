@@ -237,7 +237,7 @@ TEXT = {
     "alert_how_t": ('How the alarm works', 'So funktioniert der Alarm'),
     "ah1": ('Comparable days: the last 10 days of the same type as today (working day, or weekend/holiday).', 'Vergleichstage: die letzten 10 Tage gleicher Art wie heute (Werktag oder Wochenende/Feiertag).'),
     "ah2": ('For every 10 minutes of the day: expected value = mean of those days, normal band = expected ± 3 standard deviations. The band breathes: narrow when a signal is usually steady, wide when it usually varies.', 'Für jede 10 Minuten des Tages: Erwartungswert = Mittel dieser Tage, Normalband = Erwartungswert ± 3 Standardabweichungen. Das Band atmet: schmal, wenn ein Signal meist ruhig ist, breit, wenn es meist schwankt.'),
-    "ah3": ('A signal deviates when it stays outside its band for 15 minutes in a row. Short peaks are ignored.', 'Ein Signal weicht ab, wenn es 15 Minuten am Stück außerhalb seines Bands bleibt. Kurze Spitzen werden ignoriert.'),
+    "ah3": ('A signal deviates when it stays outside its band for 15 minutes in a row. Short peaks are ignored. THD-I counts only when the phase carries at least 2 A: at small currents the percentage gets large although the harmonic current is small.', 'Ein Signal weicht ab, wenn es 15 Minuten am Stück außerhalb seines Bands bleibt. Kurze Spitzen werden ignoriert. THD-I zählt nur, wenn die Phase mindestens 2 A führt: bei kleinen Strömen wird der Prozentwert groß, obwohl der Oberschwingungsstrom klein ist.'),
     "ah4": ('Per meter: 1 signal = notice, 2 or more = warning, a hard limit = alarm. Signals that deviate together point to a likely cause.', 'Je Messgerät: 1 Signal = Hinweis, 2 oder mehr = Warnung, harte Grenze = Alarm. Gemeinsam abweichende Signale zeigen eine wahrscheinliche Ursache.'),
     "sa_title": ('Smart alerts: signals outside their normal band', 'Intelligente Alarme: Signale außerhalb ihres Normalbands'),
     "sa_why": ('Each signal (P, I per phase, neutral current, THD-I) has its own band from the last {days} comparable days, ± {k} standard deviations, for every 10 minutes of the day. Listed: signals outside for at least {mins} min, now.', 'Jedes Signal (P, I je Phase, Neutralleiterstrom, THD-I) hat ein eigenes Band aus den letzten {days} vergleichbaren Tagen, ± {k} Standardabweichungen, für jede 10 Minuten des Tages. Aufgeführt: Signale, die jetzt seit mindestens {mins} min außerhalb liegen.'),
@@ -268,6 +268,12 @@ TEXT = {
     "fc_mean_abs": ('Mean absolute error', 'Mittlerer absoluter Fehler'),
     "q_cosphi": ('cos φ (50 Hz part only)', 'cos φ (nur 50-Hz-Anteil)'),
     "col_pf": ('Power factor PF L1', 'Leistungsfaktor PF L1'),
+    "cmp_title": ('Today vs the same time last week', 'Heute im Vergleich zur gleichen Uhrzeit der Vorwoche'),
+    "cmp_today": ('Energy today until {0} (kWh)', 'Energie heute bis {0} (kWh)'),
+    "cmp_lastwk": ('Same weekday last week, same time (kWh)', 'Gleicher Wochentag Vorwoche, gleiche Uhrzeit (kWh)'),
+    "cmp_diff": ('Difference', 'Unterschied'),
+    "cmp_peak": ('Peak today', 'Spitze heute'),
+    "cmp_why": ('Red: more than 15 % above last week; green: more than 15 % below. Each phase can be checked in the chart with the buttons above.', 'Rot: mehr als 15 % über der Vorwoche; grün: mehr als 15 % darunter. Jede Phase lässt sich oben über die Schaltflächen im Diagramm prüfen.'),
 }
 
 
