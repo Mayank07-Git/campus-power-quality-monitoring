@@ -363,8 +363,12 @@ class DataSource:
 
     def total_power_day(self, day: dt.date) -> pd.Series:
         """Sum of p_total_w of all meters, 1-min means, for one local day (index: local time)."""
+        return self.campus_power_day(day, "p_total_w")
+
+    def campus_power_day(self, day: dt.date, signal: str = "p_total_w") -> pd.Series:
+        """Sum of one power signal (p_total_w or p_l1_w/p_l2_w/p_l3_w) over the five meters, kW, 1-min means."""
         start = dt.datetime.combine(day, dt.time(0), TZ)
-        df = self.series_1min(["p_total_w"], METERS, start, start + dt.timedelta(days=1))
+        df = self.series_1min([signal], METERS, start, start + dt.timedelta(days=1))
         if df.empty:
             return pd.Series(dtype=float)
         wide = df.pivot_table(index="t", columns="meter_id", values="avg")
@@ -377,6 +381,57 @@ class DataSource:
         start = dt.datetime.combine(day, dt.time(0), TZ)
         df = self.series_1min(["p_total_w"], METERS, start, start + dt.timedelta(days=1))
         return df.groupby("meter_id")["avg"].sum() / 1000.0 / 60.0
+
+    # ---- smart alerts and forecast (computed in the background, see alerts.py / forecast.py) ----
+    def alert_state(self, wait: float = 0.0):
+        """Breathing bands, deviations and one status per meter. Recomputed every 4 min in the background."""
+        return self.heavy("alerts", self._compute_alerts, ttl=240, retry_after=120, wait=wait)
+
+    def _compute_alerts(self) -> dict:
+        import alerts as al
+        now = dt.datetime.now(TZ)
+        last = self.last_time()
+        day = last.date()
+        midnight = dt.datetime.combine(day, dt.time(0), TZ)
+        hist = self.series_10min(list(al.BAND_SIGNALS) + ["p_total_w"], METERS, midnight - dt.timedelta(days=42), midnight)
+        today = self.series_1min(list(al.BAND_SIGNALS), METERS, midnight, last + dt.timedelta(minutes=1))
+        band = al.bands(hist[hist["signal"].isin(list(al.BAND_SIGNALS))], day)
+        devs = al.deviations(today, band)
+        ready = set(band.loc[band["n_days"] >= al.MIN_DAYS, "meter_id"]) if len(band) else set()
+        hard: dict[str, list[str]] = {}
+        seen, lm = self.last_seen(), self.latest_minute()
+        for m in METERS:
+            if m not in seen.index or (last - seen.loc[m, "t"]).total_seconds() >= 900:
+                hard.setdefault(m, []).append("hard_nodata")
+            elif m in lm.index:
+                for p in ("l1", "l2", "l3"):
+                    v = lm.loc[m].get(f"u_{p}n_v") if f"u_{p}n_v" in lm.columns else None
+                    if v is not None and pd.notna(v) and (v < 207 or v > 253):
+                        hard.setdefault(m, []).append(f"hard_voltage:{p.upper()}:{v:.0f}")
+        status = al.meter_status(METERS, devs, hard, {m for m in METERS if m not in ready}, now)
+        camp = hist[hist["signal"].isin(al.CAMPUS_SIGNALS)]
+        cband = pd.DataFrame()
+        if len(camp):
+            w = camp.pivot_table(index=["t", "signal"], columns="meter_id", values="avg")
+            w = w[w.notna().sum(axis=1) >= 4].sum(axis=1).rename("avg").reset_index()
+            w["meter_id"] = "campus"
+            cband = al.bands(w, day, units={s_: "W" for s_ in al.CAMPUS_SIGNALS})
+        return {"status": status, "devs": devs, "campus_band": cband, "day": day, "computed": now}
+
+    def hourly_kwh(self) -> pd.DataFrame:
+        """Energy per local hour, all five meters summed (hours with >= 4 meters), last 6 weeks: date, hour, kwh."""
+        def f():
+            start = self.utc_naive(dt.datetime.now(TZ) - dt.timedelta(days=42))
+            df = self.q("""SELECT meter_id, date_trunc('hour', ts_utc) AS h, sum(avg) / 60000.0 AS kwh, count(*) AS n FROM agg
+                           WHERE rate = '1min' AND signal = 'p_total_w' AND ts_utc >= ? GROUP BY 1, 2""", [start])
+            if df.empty:
+                return pd.DataFrame(columns=["date", "hour", "kwh"])
+            df = df[df["n"] >= 50]                               # an hour counts if >= 50 of its 60 minutes exist
+            df["t"] = self.to_local(df["h"])
+            g = df.groupby("t").agg(kwh=("kwh", "sum"), meters=("meter_id", "nunique")).reset_index()
+            g = g[g["meters"] >= 4]
+            return pd.DataFrame({"date": g["t"].dt.date, "hour": g["t"].dt.hour, "kwh": g["kwh"]})
+        return self.cached("hourly_kwh", f, ttl=900)
 
     def energy_per_day(self) -> pd.DataFrame:
         def f():

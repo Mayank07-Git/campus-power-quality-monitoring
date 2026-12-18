@@ -138,3 +138,10 @@ ul.files { margin: 0; padding-left: 18px; display: flex; flex-direction: column;
 #files-fmt label { color: var(--ink); font-size: 14px; cursor: pointer; }
 .btn-accent { display: inline-flex; align-items: center; background: var(--accent); color: #10232B; text-decoration: none; padding: 0 18px; min-height: 44px; border-radius: 8px; font-weight: 700; }
 .btn-accent:hover { color: #10232B; filter: brightness(1.05); }
+.alert-row { border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.alert-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.alert-row ul { margin: 0; padding-left: 18px; }
+.side details summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.seg { margin-bottom: 4px; }
+.seg label { font-size: 14px; font-weight: 600; color: var(--ink); cursor: pointer; }
+.chip { display: inline-block; }
