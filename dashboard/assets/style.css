@@ -145,3 +145,4 @@ ul.files { margin: 0; padding-left: 18px; display: flex; flex-direction: column;
 .seg { margin-bottom: 4px; }
 .seg label { font-size: 14px; font-weight: 600; color: var(--ink); cursor: pointer; }
 .chip { display: inline-block; }
+.bad-txt { color: var(--bad); } .ok-txt { color: var(--ok); }

@@ -286,13 +286,10 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         except duckdb.IOException:
             return no_update
 
-    @app.callback(Output("ov-pnow", "children"), Output("ov-live", "children"),
-                  Input("ov-fast", "n_intervals"), State("lang", "data"), prevent_initial_call=True)
-    def overview_live(_n, lang):                      # Overview only: newest total power and delay, from the live file
+    @app.callback(Output("ov-pnow", "children"), Input("ov-fast", "n_intervals"), State("lang", "data"), prevent_initial_call=True)
+    def overview_live(_n, lang):                      # Overview only: newest total power from the live file (delay: header chip)
         lp = ds.live_power_kw()
-        if lp is None:
-            return no_update, no_update
-        return power_kpi(lang, lp["kw"]), live_chip(lang, lp["ts"])
+        return no_update if lp is None else power_kpi(lang, lp["kw"])
 
     last_pages = {}                                   # (path, lang) -> last good page, shown while the DB is busy
 
@@ -463,6 +460,38 @@ def overview_power_fig(ds: DataSource, lang: str, which: str = "total"):
     return f
 
 
+def overview_compare(ds: DataSource, lang: str, last: dt.datetime):
+    """Today so far vs the same time on the same weekday last week, for total and each phase (numbers behind the chart)."""
+    def f():
+        day = last.date()
+        cut = last.hour * 60 + last.minute
+        rows = []
+        for key, sig in PHASE_SIG.items():
+            today = ds.campus_power_day(day, sig)
+            prev = ds.campus_power_day(day - dt.timedelta(days=7), sig)
+            prev = prev[(prev.index.hour * 60 + prev.index.minute) <= cut] if len(prev) else prev
+            e_t, e_p = today.sum() / 60 if len(today) else None, prev.sum() / 60 if len(prev) else None
+            rows.append((key, e_t, e_p, today.max() if len(today) else None,
+                         today.idxmax() if len(today) else None))
+        return rows
+    rows = ds.cached(("ov-compare", last.strftime("%Y%m%d%H"), last.minute // 5), f, ttl=300)
+    F = lambda v, nd=0: fmt(v, nd, lang=lang)
+    body = []
+    for key, e_t, e_p, peak, peak_t in rows:
+        diff = (e_t - e_p) / e_p * 100 if e_t is not None and e_p else None
+        diff = 0.0 if diff is not None and round(diff) == 0 else diff
+        cls = "bad-txt" if diff is not None and diff > 15 else ("ok-txt" if diff is not None and diff < -15 else None)
+        body.append(html.Tr([html.Td(t(lang, "ph_total") if key == "total" else key.upper()),
+                             html.Td(F(e_t, 1)), html.Td(F(e_p, 1)),
+                             html.Td(html.B(("+" if diff and diff > 0 else "") + F(diff, 0) + " %" if diff is not None else "–"), className=cls),
+                             html.Td(f"{F(peak, 1)} kW · {peak_t:%H:%M}" if peak_t is not None else "–")]))
+    head = html.Tr([html.Th(""), html.Th(t(lang, "cmp_today").format(f"{last:%H:%M}")), html.Th(t(lang, "cmp_lastwk")),
+                    html.Th(t(lang, "cmp_diff")), html.Th(t(lang, "cmp_peak"))])
+    return html.Div([html.H3(t(lang, "cmp_title")),
+                     html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(body)])),
+                     html.P(t(lang, "cmp_why"), className="small")])
+
+
 def fmt_sig(signal: str, v: float, lang: str) -> str:
     unit = al.BAND_SIGNALS.get(signal, "")
     if unit == "W":
@@ -533,8 +562,8 @@ def page_overview(ds: DataSource, lang: str):
     lp = ds.live_power_kw()
     if lp is not None:
         p_now = lp["kw"]                          # same value the 10-s refresh shows, so the tile does not jump
-    chips.append(html.Span(id="ov-live", style={"display": "contents"},
-                           children=live_chip(lang, live) if live else html.Span(t(lang, "no_live"), className="chip warn")))
+    if not live:                                  # the data delay itself is shown once, in the header
+        chips.append(html.Span(t(lang, "no_live"), className="chip warn"))
     peak_note = (f"{'Höchster 1-min-Wert, um' if lang == 'de' else 'Highest 1-min value, at'} {peak_t}") if len(today) else "–"
     kpis = html.Section(className="kpis", children=[
         html.Div(id="ov-pnow", style={"display": "contents"},
@@ -553,7 +582,8 @@ def page_overview(ds: DataSource, lang: str):
                        persistence=True, persistence_type="local", className="seg",
                        inputStyle={"marginRight": "6px"}, labelStyle={"marginRight": "16px"}),
         html.Div(className="chart", children=dcc.Loading(dcc.Graph(id="ov-chart", config={"displaylogo": False, "responsive": True}),
-                                                         color=ACCENT))], why=t(lang, "chart_why"))
+                                                         color=ACCENT)),
+        overview_compare(ds, lang, last)], why=t(lang, "chart_why"))
 
     # side: action required (smart alerts) + data quality + maintenance hints
     health_rows = []

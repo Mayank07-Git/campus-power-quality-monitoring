@@ -103,3 +103,15 @@ def test_forecast_baselines_learn_from_history():
     assert n == al.HISTORY_DAYS and 20 < mean[12] < 22 and 5 < mean[3] < 8
     bt = fc.backtest(wide)
     assert len(bt) == 7 and bt["b_err_pct"].abs().max() < 25          # the test data has a trend of 2.4 kWh per day
+
+
+def test_thd_at_low_current_does_not_count():
+    now = dt.datetime.combine(DAY, dt.time(15, 0))
+    devs = pd.DataFrame([("R3105", "thd_i_l2_pct", now, 20, 65.0, 23.0, 0.0, 40.0, "up"),
+                         ("R3105", "p_l1_w", now, 20, 3000.0, 1000.0, 800.0, 1200.0, "up")],
+                        columns=["meter_id", "signal", "since", "minutes", "value", "expected", "lo", "hi", "direction"])
+    today = pd.DataFrame([("R3105", "i_l2_a", now, 1.2), ("R3105", "i_l1_a", now, 13.0)], columns=["meter_id", "signal", "t", "avg"])
+    left = al.drop_low_current_thd(devs, today)
+    assert list(left["signal"]) == ["p_l1_w"]                               # THD-I L2 at 1.2 A dropped
+    today.loc[0, "avg"] = 5.0
+    assert len(al.drop_low_current_thd(devs, today)) == 2                    # at 5 A it counts
