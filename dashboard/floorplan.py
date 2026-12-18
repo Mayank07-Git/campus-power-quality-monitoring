@@ -86,11 +86,12 @@ def marker_size(kw: float | None) -> float:
     return 16 + min(abs(kw), 60) * 0.5
 
 
-def supplied_by(loc: dict, key: str) -> dict[str, dict]:
-    """room id -> meter that supplies it (from the confirmed 'supplies' lists)."""
+def supplied_by(loc: dict, key: str, field: str = "supplies") -> dict[str, dict]:
+    """room id -> meter that supplies it. field 'supplies': confirmed by the electricians;
+    'supplies_test': found by our own socket test (kettle on a socket of that room showed up on this meter)."""
     out = {}
     for m in meters_on(loc, key):
-        for room in m.get("supplies") or []:
+        for room in m.get(field) or []:
             out[room_id(room)] = m
     return out
 
@@ -105,6 +106,8 @@ def meter_hover(m: dict, kw: float | None, online: set[str]) -> str:
         lines.append("no data for more than 5 min")
     sup = m.get("supplies") or []
     lines.append("supplies: " + (", ".join(sup) if sup else "to be confirmed by the electricians"))
+    if m.get("supplies_test"):
+        lines.append("socket test: " + ", ".join(m["supplies_test"]))
     return "<br>".join(x for x in lines if x)
 
 
@@ -121,20 +124,26 @@ def add_areas(f: go.Figure, floor: dict) -> None:
                              showarrow=False, font=dict(size=11, color=INK3))
 
 
-def add_rooms(f: go.Figure, fl: dict, floor: dict, supply: dict, online: set[str], meter_rooms: set[str]) -> None:
-    """One rectangle per room; supplied rooms tinted in their meter's colour, meter rooms outlined."""
+def add_rooms(f: go.Figure, fl: dict, floor: dict, supply: dict, online: set[str], meter_rooms: set[str],
+              tested: dict | None = None) -> None:
+    """One rectangle per room; confirmed rooms tinted in their meter's colour, rooms from our socket test
+    lighter with a dashed outline, meter rooms outlined."""
+    tested = tested or {}
     for r in floor["rooms"]:
         x0, y0, x1, y1 = room_box(fl, r)
+        dash = "solid"
         if r["kind"] == "stair":
             fill, line = STAIR, LINE
         elif r["id"] in meter_rooms:
             fill, line = rgba(ACCENT, 0.55), INK
         elif r["id"] in supply:
             fill, line = rgba(meter_color(supply[r["id"]], online), 0.30), meter_color(supply[r["id"]], online)
+        elif r["id"] in tested:
+            fill, line, dash = rgba(meter_color(tested[r["id"]], online), 0.14), meter_color(tested[r["id"]], online), "dash"
         else:
             fill, line = "#FFFFFF", LINE
         f.add_shape(type="rect", x0=x0, x1=x1, y0=y0, y1=y1, layer="below", fillcolor=fill,
-                    line=dict(color=line, width=1.2 if r["id"] in meter_rooms else 0.8))
+                    line=dict(color=line, width=1.2 if r["id"] in meter_rooms else 0.8, dash=dash))
 
 
 def label_trace(fl: dict, floor: dict, supply: dict) -> go.Scatter:
@@ -192,9 +201,10 @@ def plan_figure(loc: dict, fl: dict, key: str, kw_now: dict, online: set[str]) -
     floor = fl["floors"][key]
     ms = meters_on(loc, key)
     supply = supplied_by(loc, key)
+    tested = supplied_by(loc, key, "supplies_test")
     f = go.Figure()
     add_areas(f, floor)
-    add_rooms(f, fl, floor, supply, online, {room_id(m["room"]) for m in ms})
+    add_rooms(f, fl, floor, supply, online, {room_id(m["room"]) for m in ms}, tested)
     f.add_trace(label_trace(fl, floor, supply))
     f.add_trace(meter_trace(fl, floor, ms, kw_now, online))
     add_meter_labels(f, fl, floor, ms, kw_now, online)

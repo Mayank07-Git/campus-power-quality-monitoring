@@ -68,3 +68,9 @@ def test_chart_colours_follow_the_theme():
     assert f.layout.font.color == app.PAL["dark"]["ink2"]
     app.set_theme("light")
     assert app.pal() == app.PAL["light"]
+
+
+def test_power_factor_is_p_over_s():
+    assert abs(app.power_factor(500.0, 1000.0) - 0.5) < 1e-12
+    assert abs(app.power_factor(-500.0, 1000.0) - 0.5) < 1e-12          # sign of P (import/export) does not matter
+    assert app.power_factor(500.0, None) is None and app.power_factor(500.0, 0.0) is None
