@@ -98,7 +98,8 @@ def page(client, path):
     body = {"output": "page.children", "outputs": {"id": "page", "property": "children"},
             "inputs": [{"id": "url", "property": "pathname", "value": path},
                        {"id": "lang", "property": "data", "value": "en"},
-                       {"id": "tick", "property": "n_intervals", "value": 0}],
+                       {"id": "tick", "property": "n_intervals", "value": 0},
+                       {"id": "theme", "property": "data", "value": "light"}],
             "changedPropIds": ["url.pathname"], "state": []}
     r = client.post("/_dash-update-component", json=body)
     assert r.status_code == 200, r.data[:300]
