@@ -159,3 +159,10 @@ ul.files { margin: 0; padding-left: 18px; display: flex; flex-direction: column;
 @media (max-width: 900px) { .top-right { align-items: center; } }
 /* tiles side by side get the same height; the chart sits at the bottom */
 .grid2.eq { align-items: stretch; } .grid2.eq > .card > .chart:last-child { margin-top: auto; }
+
+/* long tables scroll inside their own box; the header row stays visible */
+.scroll { max-height: 560px; overflow: auto; }
+table.t thead th { position: sticky; top: 0; z-index: 1; }
+/* meter detail: harmonics summary under the bar chart fills the tile next to the phase table */
+.hsum { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.grid2.eq > .card { display: flex; flex-direction: column; }

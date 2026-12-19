@@ -383,6 +383,22 @@ class DataSource:
         return df.groupby("meter_id")["avg"].sum() / 1000.0 / 60.0
 
     # ---- smart alerts and forecast (computed in the background, see alerts.py / forecast.py) ----
+    def _log_alarm_changes(self, status: dict) -> None:
+        """Write one line to state/alarms.csv whenever a meter's level changes (the alarm report)."""
+        import eventlog
+        if not hasattr(self, "_levels"):
+            self._levels = eventlog.last_levels()
+        for m, info in status.items():
+            old, new = self._levels.get(m), info["level"]
+            if old == new or (old is None and new in ("normal", "learning")):
+                self._levels[m] = new
+                continue
+            d = info["devs"]
+            eventlog.append("alarms", meter=m, **{"from": old or "", "to": new},
+                            hard=";".join(info["hard"]), causes=";".join(info["causes"]),
+                            signals=";".join(sorted(set(d["signal"]))) if len(d) else "")
+            self._levels[m] = new
+
     def alert_state(self, wait: float = 0.0):
         """Breathing bands, deviations and one status per meter. Recomputed every 4 min in the background."""
         return self.heavy("alerts", self._compute_alerts, ttl=240, retry_after=120, wait=wait)
@@ -416,6 +432,7 @@ class DataSource:
             w = w[w.notna().sum(axis=1) >= 4].sum(axis=1).rename("avg").reset_index()
             w["meter_id"] = "campus"
             cband = al.bands(w, day, units={s_: "W" for s_ in al.CAMPUS_SIGNALS})
+        self._log_alarm_changes(status)
         return {"status": status, "devs": devs, "campus_band": cband, "day": day, "computed": now}
 
     def hourly_kwh(self) -> pd.DataFrame:

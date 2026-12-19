@@ -224,6 +224,10 @@ def install(server, users: Users, secure_cookie: bool = False):
     def client():
         return request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip()
 
+    def audit(event, user="", role="", detail=""):
+        import eventlog
+        eventlog.append("audit", user=user, role=role, event=event, detail=detail, ip=client())
+
     @server.route("/login", methods=["GET", "POST"])
     def login():
         nxt = safe_next(request.values.get("next", "/"))
@@ -237,11 +241,13 @@ def install(server, users: Users, secure_cookie: bool = False):
         who = users.check(request.form.get("user", ""), request.form.get("password", ""))
         if not who:
             throttle.fail(addr)
+            audit("login_failed", request.form.get("user", "")[:40])
             time.sleep(1)
             return page("Wrong user name or password.", nxt), 401
         session.clear()
         session.permanent = True
         session.update(who)
+        audit("login", who["user"], who["role"])
         if users.must_change(who["user"]):
             return redirect("/password?next=" + nxt)
         return redirect(nxt)
@@ -274,10 +280,13 @@ def install(server, users: Users, secure_cookie: bool = False):
             users.set_password(user, new)
         except ValueError as exc:
             return pw_page(user, str(exc).capitalize() + ".", nxt), 400
+        audit("password_changed", user, session.get("role", ""))
         return redirect(nxt)
 
     @server.route("/logout")
     def logout():
+        if session.get("user"):
+            audit("logout", session.get("user"), session.get("role", ""))
         session.clear()
         return redirect("/login")
 
