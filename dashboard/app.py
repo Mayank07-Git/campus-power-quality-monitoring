@@ -175,6 +175,14 @@ def card(title, children, right=None, cls="card", why=None):
     return html.Section(className=cls, children=[html.Div(head, className="card-head")] + extra + list(children))
 
 
+WD = {"en": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "de": ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]}
+
+
+def wd(d, lang: str) -> str:
+    """Short weekday name in the page language (strftime %a is always English here)."""
+    return WD["de" if lang == "de" else "en"][pd.Timestamp(d).weekday()]
+
+
 def fmt(v, nd=0, dash="–", lang="en"):
     if v is None or pd.isna(v):
         return dash
@@ -212,8 +220,10 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         auth.install(server, users, secure_cookie)
     install_files(server, ds, files_dir)
 
-    logo = next((n for n in ("th-koeln-logo.svg", "th-koeln-logo.png")
-                 if os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", n))), None)
+    _assets = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    _first = lambda *ns: next((n for n in ns if os.path.isfile(os.path.join(_assets, n))), None)
+    logo = _first("th-koeln-logo.svg", "th-koeln-logo.png")                     # official file, transparent background
+    logo_dark = _first("th-koeln-logo-white.svg", "th-koeln-logo-white.png") or logo   # white version for dark mode
     app.layout = html.Div([
         dcc.Location(id="url"),
         dcc.Store(id="lang", storage_type="local", data="en"),
@@ -230,21 +240,27 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
                     html.Small(id="campus")]),
                 html.Div(className="top-right", children=[
                     html.Span(id="who", className="who"),
-                    html.Button(id="btn-theme", className="lang-btn", n_clicks=0),
-                    html.Button("EN", id="btn-en", className="lang-btn", n_clicks=0),
-                    html.Button("DE", id="btn-de", className="lang-btn", n_clicks=0)]),
+                    html.Div(className="btn-group", children=[
+                        html.Button("EN", id="btn-en", className="lang-btn", n_clicks=0),
+                        html.Button("DE", id="btn-de", className="lang-btn", n_clicks=0)]),
+                    html.Div(className="btn-group", children=[      # light / dark: sun and moon, below the language
+                        html.Button(html.Span(className="ico ico-sun"), id="btn-light", className="lang-btn", n_clicks=0),
+                        html.Button(html.Span(className="ico ico-moon"), id="btn-dark", className="lang-btn", n_clicks=0)])]),
             ]),
             html.Nav(id="nav", className="nav"),
         ]),
         html.Main(id="page", className="main"),
         html.Footer(className="foot", children=[
-            html.Span("Read-only · data: common collector → sciebo → DuckDB · ITS Case Study 1, TH Köln"),
-            html.Img(src=app.get_asset_url(logo), alt="TH Köln") if logo else html.Span()]),
+            html.Div(id="foot-txt", className="foot-txt"),
+            html.Div(className="foot-logo", children=[
+                html.Img(src=app.get_asset_url(logo), alt="TH Köln", className="logo-light"),
+                html.Img(src=app.get_asset_url(logo_dark), alt="TH Köln", className="logo-dark")] if logo else [])]),
     ])
 
-    @app.callback(Output("theme", "data"), Input("btn-theme", "n_clicks"), State("theme", "data"), prevent_initial_call=True)
-    def toggle_theme(_n, cur):
-        return "light" if cur == "dark" else "dark"
+    @app.callback(Output("theme", "data"), Input("btn-light", "n_clicks"), Input("btn-dark", "n_clicks"),
+                  State("theme", "data"), prevent_initial_call=True)
+    def set_theme_btn(_a, _b, cur):
+        return {"btn-light": "light", "btn-dark": "dark"}.get(ctx.triggered_id, cur)
 
     app.clientside_callback(            # page colours switch in the browser at once (CSS variables)
         "function(th){document.documentElement.setAttribute('data-theme', th === 'dark' ? 'dark' : 'light'); return th;}",
@@ -257,7 +273,8 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
 
     @app.callback(Output("nav", "children"), Output("brand", "children"), Output("campus", "children"),
                   Output("btn-en", "className"), Output("btn-de", "className"), Output("who", "children"),
-                  Output("btn-theme", "children"),
+                  Output("btn-light", "className"), Output("btn-dark", "className"),
+                  Output("btn-light", "title"), Output("btn-dark", "title"), Output("foot-txt", "children"),
                   Input("url", "pathname"), Input("lang", "data"), Input("tick", "n_intervals"), Input("theme", "data"))
     def header(path, lang, _n, theme):
         me = auth.current()
@@ -267,8 +284,11 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
                                                  html.A(tx(lang, "password"), href="/password"), " ",
                                                  html.A(t(lang, "logout"), href="/logout")]
         on = lambda x: "lang-btn on" if lang == x else "lang-btn"
+        th = "dark" if theme == "dark" else "light"
         return nav, t(lang, "brand"), t(lang, "campus"), on("en"), on("de"), who, \
-            t(lang, "theme_light" if theme == "dark" else "theme_dark")
+            "lang-btn on" if th == "light" else "lang-btn", "lang-btn on" if th == "dark" else "lang-btn", \
+            t(lang, "theme_light"), t(lang, "theme_dark"), \
+            [html.Div(t(lang, "foot_credit")), html.Div(t(lang, "foot_data"), className="small")]
 
     @app.callback(Output("data-until", "children"), Input("lang", "data"), Input("fast", "n_intervals"))
     def data_until(lang, _n):                         # every 10 s: only the live file's time (cheap), DuckDB if no live file
@@ -438,7 +458,6 @@ def overview_power_fig(ds: DataSource, lang: str, which: str = "total"):
     if cmp.empty:
         cmp_day, cmp_lbl = day - dt.timedelta(days=1), t(lang, "yesterday")
         cmp = ds.campus_power_day(cmp_day, sig)
-    dfmt = "%a %d.%m.%Y"
     f = fig_base(400)
     f.add_vrect(x0=8, x1=18, fillcolor=ACCENT, opacity=0.10, line_width=0,
                 annotation_text=t(lang, "lecture"), annotation_position="bottom left",
@@ -448,11 +467,11 @@ def overview_power_fig(ds: DataSource, lang: str, which: str = "total"):
         add_band(f, st["campus_band"], sig, 1000.0, lang)
     if len(cmp):
         x = cmp.index.hour + cmp.index.minute / 60
-        f.add_scatter(x=x, y=cmp.values, name=f"{cmp_lbl} ({cmp_day:{dfmt}})", line=dict(color=c["lastwk"], width=2),
+        f.add_scatter(x=x, y=cmp.values, name=f"{cmp_lbl} ({wd(cmp_day, lang)} {cmp_day:%d.%m.%Y})", line=dict(color=c["lastwk"], width=2),
                       hovertemplate="%{y:.1f} kW<extra></extra>")
     if len(today):
         x = today.index.hour + today.index.minute / 60
-        f.add_scatter(x=x, y=today.values, name=f"{t(lang, 'today')} ({day:{dfmt}})", line=dict(color=c["today"], width=3),
+        f.add_scatter(x=x, y=today.values, name=f"{t(lang, 'today')} ({wd(day, lang)} {day:%d.%m.%Y})", line=dict(color=c["today"], width=3),
                       hovertemplate="%{y:.1f} kW<extra></extra>")
     f.update_xaxes(range=[0, 24], tickvals=[0, 3, 6, 9, 12, 15, 18, 21, 24], title_text=t(lang, "ax_time_day"),
                    ticktext=[f"{h:02d}:00" for h in (0, 3, 6, 9, 12, 15, 18, 21, 24)])
@@ -487,9 +506,8 @@ def overview_compare(ds: DataSource, lang: str, last: dt.datetime):
                              html.Td(f"{F(peak, 1)} kW · {peak_t:%H:%M}" if peak_t is not None else "–")]))
     head = html.Tr([html.Th(""), html.Th(t(lang, "cmp_today").format(f"{last:%H:%M}")), html.Th(t(lang, "cmp_lastwk")),
                     html.Th(t(lang, "cmp_diff")), html.Th(t(lang, "cmp_peak"))])
-    return html.Div([html.H3(t(lang, "cmp_title")),
-                     html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(body)])),
-                     html.P(t(lang, "cmp_why"), className="small")])
+    return card(t(lang, "cmp_title"), [html.Div(className="scroll", children=html.Table(
+        className="t", children=[html.Thead(head), html.Tbody(body)])), html.P(t(lang, "cmp_why"), className="small")])
 
 
 def fmt_sig(signal: str, v: float, lang: str) -> str:
@@ -582,8 +600,8 @@ def page_overview(ds: DataSource, lang: str):
                        persistence=True, persistence_type="local", className="seg",
                        inputStyle={"marginRight": "6px"}, labelStyle={"marginRight": "16px"}),
         html.Div(className="chart", children=dcc.Loading(dcc.Graph(id="ov-chart", config={"displaylogo": False, "responsive": True}),
-                                                         color=ACCENT)),
-        overview_compare(ds, lang, last)], why=t(lang, "chart_why"))
+                                                         color=ACCENT))], why=t(lang, "chart_why"))
+    compare = overview_compare(ds, lang, last)
 
     # side: action required (smart alerts) + data quality + maintenance hints
     health_rows = []
@@ -604,28 +622,11 @@ def page_overview(ds: DataSource, lang: str):
         html.H3(t(lang, "maint")), html.Div(t(lang, "maint_empty"), className="empty"),
     ])
 
-    # live readings: one table row per meter (the curves are on Meter detail)
-    head = html.Tr([html.Th(t(lang, "col_meter")), html.Th(t(lang, "col_loc")), html.Th(t(lang, "col_ptot")),
-                    html.Th("P L1 / L2 / L3 (W)"), html.Th("U L1-N (V)"), html.Th(t(lang, "col_pf")), html.Th("THD-I L1 (%)"),
-                    html.Th(t(lang, "col_last"))])
-    rows = []
-    for m in METERS:
-        row = lm.loc[m] if m in lm.index else pd.Series(dtype=float)
-        g = lambda s: row.get(s) if s in row.index else None
-        seen_t = seen.loc[m, "t"] if m in seen.index else None
-        rows.append(html.Tr([html.Td(m, className="mono"), html.Td(f"{JANITZA[m]} · {meter_name(names, m, lang)}"),
-                             html.Td(html.B(F((g("p_total_w") or 0) / 1000, 2))),
-                             html.Td(f"{F(g('p_l1_w'))} / {F(g('p_l2_w'))} / {F(g('p_l3_w'))}"),
-                             html.Td(F(g("u_l1n_v"), 1)), html.Td(F(power_factor(g("p_l1_w"), g("s_l1_va")), 2)), html.Td(F(g("thd_i_l1_pct"), 1)),
-                             html.Td(f"{seen_t:%H:%M:%S}" if seen_t is not None else "–")]))
-    meters = card(t(lang, "meters_now"), [html.Div(className="scroll", children=html.Table(
-        className="t", children=[html.Thead(head), html.Tbody(rows)]))], why=t(lang, "live_why"))
-
     return [html.Div(className="row", children=[html.Div([html.Nav(t(lang, "ov_crumb"), className="crumb"),
                                                           html.H1(t(lang, "ov_title")),
                                                           html.P(t(lang, "ov_intro"), className="intro")]),
                                                 html.Div(chips, className="chips")]),
-            kpis, html.Div(className="ovgrid", children=[chart, side]), meters,
+            kpis, html.Div(className="ovgrid", children=[html.Div(className="ovleft", children=[chart, compare]), side]),
             dcc.Interval(id="ov-fast", interval=LIVE_REFRESH_MS)]
 
 
@@ -910,7 +911,7 @@ def page_pq(ds: DataSource, lang: str):
     fh = fig_base(420)
     if len(tot):
         w = tot.pivot_table(index="t", columns="meter_id", values="avg").sum(axis=1, min_count=4) / 1000
-        hm = pd.DataFrame({"day": w.index.strftime("%a %d.%m."), "d": w.index.date, "hour": w.index.hour, "kw": w.values})
+        hm = pd.DataFrame({"day": [f"{wd(x, lang)} {x:%d.%m.}" for x in w.index], "d": w.index.date, "hour": w.index.hour, "kw": w.values})
         p = hm.groupby(["d", "day", "hour"])["kw"].mean().reset_index().pivot(index="day", columns="hour", values="kw")
         order = hm.drop_duplicates("d").sort_values("d")["day"]
         p = p.reindex(order)
@@ -950,7 +951,7 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
     tomorrow = today + dt.timedelta(days=1)
     hours = list(range(24))
     labels = [f"{h:02d}:00" for h in hours]
-    dt_lbl = lambda d: f"{d:%a %d.%m.%Y} · {t(lang, 'dt_' + al.day_type(d))}"
+    dt_lbl = lambda d: f"{wd(d, lang)} {d:%d.%m.%Y} · {t(lang, 'dt_' + al.day_type(d))}"
 
     def fc_fig(day, actual=None):
         f = fig_base(320)
@@ -971,6 +972,7 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
                       hovertemplate="%{y:.1f} kWh<extra></extra>")
         f.update_xaxes(title_text=t(lang, "ax_hour"), dtick=3)
         f.update_yaxes(title_text=t(lang, "ax_kwh_h"), rangemode="tozero")
+        f.update_layout(height=360, margin=dict(l=64, r=16, t=12, b=96), legend=dict(y=-0.3, yanchor="top"))
         return f, (None if b is None else float(b[0].sum())), (None if a is None else float(a.sum()))
 
     f_tom, b_sum, a_sum = fc_fig(tomorrow)
@@ -986,7 +988,7 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
     rows = []
     for r in bt.itertuples():
         pct = lambda v: "–" if pd.isna(v) else f"{'+' if round(v, 1) > 0 else ''}{F(0.0 if round(v, 1) == 0 else v, 1)} %"
-        rows.append(html.Tr([html.Td(f"{pd.Timestamp(r.date):%a %d.%m.}"), html.Td(t(lang, "dt_" + al.day_type(r.date))),
+        rows.append(html.Tr([html.Td(f"{wd(r.date, lang)} {pd.Timestamp(r.date):%d.%m.}"), html.Td(t(lang, "dt_" + al.day_type(r.date))),
                              html.Td(F(r.actual_kwh)), html.Td(F(r.a_kwh)), html.Td(pct(r.a_err_pct)),
                              html.Td(F(r.b_kwh)), html.Td(pct(r.b_err_pct))]))
     foot = []
@@ -997,9 +999,11 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
     head = html.Tr([html.Th(t(lang, "col_date")), html.Th(t(lang, "fc_daytype")), html.Th(t(lang, "fc_actual") + " (kWh)"),
                     html.Th("A (kWh)"), html.Th(t(lang, "fc_err") + " A"), html.Th("B (kWh)"), html.Th(t(lang, "fc_err") + " B")])
     return [
-        html.Div(className="grid2", children=[
+        html.Div(className="grid2 eq", children=[
             card(f"{t(lang, 'fc_tomorrow')} · {dt_lbl(tomorrow)}", [graph(f_tom)], right=" · ".join(tot), why=t(lang, "fc_tom_why")),
             card(f"{t(lang, 'fc_today')} · {dt_lbl(today)}", [graph(f_tod)], why=t(lang, "fc_today_why"))]),
+        card(t(lang, "fc_how"), [html.Ol([html.Li(t(lang, k)) for k in ("fc_s1", "fc_s2", "fc_s3", "fc_s4")],
+                                         className="why", style={"paddingLeft": "20px"})]),
         card(t(lang, "fc_bt"), [html.Div(className="scroll", children=html.Table(
             className="t center", children=[html.Thead(head), html.Tbody(rows)] + foot))], why=t(lang, "fc_bt_why")),
     ]
@@ -1023,8 +1027,7 @@ def page_forecast(ds: DataSource, lang: str):
             if not weekend and not partial:
                 full.append(vals)
             note = t(lang, "incomplete") if partial else (t(lang, "weekend") if weekend else "")
-            wd = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][dd.weekday()] if de else dd.strftime("%a")
-            rows.append(html.Tr([html.Td(f"{dd:%d.%m.%Y}"), html.Td(wd)] + [html.Td(F(v)) for v in vals] +
+            rows.append(html.Tr([html.Td(f"{dd:%d.%m.%Y}"), html.Td(wd(dd, lang))] + [html.Td(F(v)) for v in vals] +
                                 [html.Td(html.B(F(sum(x for x in vals if x is not None and pd.notna(x))))), html.Td(note, className="small")],
                                 className="we" if weekend else None))
     foot = []
@@ -1032,13 +1035,11 @@ def page_forecast(ds: DataSource, lang: str):
         mean = [sum(v[i] for v in full if v[i] is not None and pd.notna(v[i])) / len(full) for i in range(len(METERS))]
         foot = [html.Tfoot(html.Tr([html.Td(t(lang, "mean_wd")), html.Td("")] + [html.Td(F(v)) for v in mean] +
                                    [html.Td(F(sum(mean))), html.Td(t(lang, "mean_note"), className="small")]))]
-    steps = html.Ol([html.Li(t(lang, k)) for k in ("fc_s1", "fc_s2", "fc_s3", "fc_s4")], className="why", style={"paddingLeft": "20px"})
     return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_forecast"), className="crumb"),
                                                           html.H1(t(lang, "fc_title")),
                                                           html.P(t(lang, "fc_goal"), className="intro")]),
                                                 html.Span(t(lang, "fc_status"), className="status-chip")]),
             *forecast_cards(ds, lang),
-            card(t(lang, "fc_how"), [steps]),
             card(f"{t(lang, 'fc_days')} (kWh)", [html.Div(className="scroll", children=html.Table(
                 className="t center", children=[html.Thead(head), html.Tbody(rows)] + foot))],
                  right=f"{len(rows)} {'Tage' if de else 'days'}", why=t(lang, "fc_table_why"))]
@@ -1233,6 +1234,29 @@ def install_files(server, ds: DataSource, files_dir: str | None):
         return Response(html_out, mimetype="text/html")
 
 
+def live_readings_card(ds: DataSource, lang: str):
+    """One table row per meter, mean of the last 60 s (the curves are on Meter detail)."""
+    lm = ds.latest_minute()
+    seen = ds.last_seen()
+    names = ds.meter_names()
+    F = lambda v, nd=0: fmt(v, nd, lang=lang)
+    head = html.Tr([html.Th(t(lang, "col_meter")), html.Th(t(lang, "col_loc")), html.Th(t(lang, "col_ptot")),
+                    html.Th("P L1 / L2 / L3 (W)"), html.Th("U L1-N (V)"), html.Th(t(lang, "col_pf")), html.Th("THD-I L1 (%)"),
+                    html.Th(t(lang, "col_last"))])
+    rows = []
+    for m in METERS:
+        row = lm.loc[m] if m in lm.index else pd.Series(dtype=float)
+        g = lambda s: row.get(s) if s in row.index else None
+        seen_t = seen.loc[m, "t"] if m in seen.index else None
+        rows.append(html.Tr([html.Td(m, className="mono"), html.Td(f"{JANITZA[m]} · {meter_name(names, m, lang)}"),
+                             html.Td(html.B(F((g("p_total_w") or 0) / 1000, 2))),
+                             html.Td(f"{F(g('p_l1_w'))} / {F(g('p_l2_w'))} / {F(g('p_l3_w'))}"),
+                             html.Td(F(g("u_l1n_v"), 1)), html.Td(F(power_factor(g("p_l1_w"), g("s_l1_va")), 2)), html.Td(F(g("thd_i_l1_pct"), 1)),
+                             html.Td(f"{seen_t:%H:%M:%S}" if seen_t is not None else "–")]))
+    return card(t(lang, "meters_now"), [html.Div(className="scroll", children=html.Table(
+        className="t", children=[html.Thead(head), html.Tbody(rows)]))], why=t(lang, "live_why"))
+
+
 def page_status(ds: DataSource, lang: str):
     """One column, big numbers: for phones (IT, electricians)."""
     lm = ds.latest_minute()
@@ -1262,7 +1286,7 @@ def page_status(ds: DataSource, lang: str):
     return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_status"), className="crumb"),
                                                           html.H1(t(lang, "st_title"))])]),
             head, html.Div(rows, className="status-list"), html.P(t(lang, "st_note"), className="small"),
-            smart_alert_card(ds, lang)]
+            smart_alert_card(ds, lang), live_readings_card(ds, lang)]
 
 
 def smart_alert_card(ds: DataSource, lang: str):
@@ -1305,7 +1329,7 @@ def files_days_table(ds: DataSource, lang: str, files_dir: str | None, role: str
             full = (html.A("SQLite", href=f"/download/{dbname}", className="btn-s")
                     if files_dir and os.path.isfile(os.path.join(files_dir, dbname)) and may_download(role, dbname) else "–")
             rows.append(html.Tr([
-                html.Td(f"{dd:%d.%m.%Y}"), html.Td(["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"][dd.weekday()] if de else dd.strftime("%a")),
+                html.Td(f"{dd:%d.%m.%Y}"), html.Td(wd(dd, lang)),
                 html.Td(fmt(r["kwh"], 1, lang=lang)),
                 html.Td(html.A("CSV", href=export_href(ds_, ds_, list(METERS), "1min", fmt_), className="btn-s")),
                 html.Td(html.Div(className="btn-row", children=[html.A(m, href=export_href(ds_, ds_, [m], "1s", fmt_), className="btn-s")
