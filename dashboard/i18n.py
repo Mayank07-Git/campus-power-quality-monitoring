@@ -274,6 +274,10 @@ TEXT = {
     "cmp_diff": ('Difference', 'Unterschied'),
     "cmp_peak": ('Peak today', 'Spitze heute'),
     "cmp_why": ('Red: more than 15 % above last week; green: more than 15 % below. Each phase can be checked in the chart with the buttons above.', 'Rot: mehr als 15 % über der Vorwoche; grün: mehr als 15 % darunter. Jede Phase lässt sich oben über die Schaltflächen im Diagramm prüfen.'),
+    "foot_credit": ("Design and development: students of the M.Eng. Automation & IT (AIT), TH Köln · ITS Case Study 1, Group 3",
+                    "Design und Entwicklung: Studierende des M.Eng. Automation & IT (AIT), TH Köln · ITS-Fallstudie 1, Gruppe 3"),
+    "foot_data": ("Read-only · data: common collector → sciebo → DuckDB",
+                  "Nur lesend · Daten: gemeinsamer Collector → sciebo → DuckDB"),
 }
 
 
