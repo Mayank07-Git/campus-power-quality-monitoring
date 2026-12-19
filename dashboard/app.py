@@ -20,6 +20,7 @@ import plotly.graph_objects as go
 from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
 
 import auth
+import eventlog
 import floorplan
 import alerts as al
 import forecast as fc
@@ -732,7 +733,7 @@ def meter_detail_body(ds: DataSource, lang: str, meter: str, rng: str, group: st
     hi.update_xaxes(dtick=2, tick0=1, title_text=t(lang, "ax_order"))
     hi.update_yaxes(title_text=t(lang, "ax_amp"))
     harm_u = card(t(lang, "harm_u"), [graph(hu)], right=when, cls="card span2", why=t(lang, "harmu_why"))
-    harm_i = card(t(lang, "harm_i"), [graph(hi)], right=when, why=t(lang, "harmi_why"))
+    harm_i = card(t(lang, "harm_i"), [graph(hi), harmonic_summary(h, lang)], right=when, why=t(lang, "harmi_why"))
 
     # this week vs last week (10 min, total P), drawn on this week's dates
     wk = ds.series_10min(["p_total_w"], [meter], last - dt.timedelta(days=14), end)
@@ -747,7 +748,41 @@ def meter_detail_body(ds: DataSource, lang: str, meter: str, rng: str, group: st
     fw.update_yaxes(title_text=t(lang, "ax_kw"), rangemode="tozero")
     week_card = card(t(lang, "week_cmp"), [graph(fw)], cls="card span2", why=t(lang, "week_why"))
 
-    return html.Div(className="grid2", children=[ts_card, phase_card, harm_i, week_card, harm_u])
+    return html.Div(className="grid2 eq", children=[ts_card, phase_card, harm_i, week_card, harm_u])
+
+
+TRIPLEN = (3, 9, 15, 21)
+
+
+def harmonic_summary(h: pd.DataFrame, lang: str):
+    """Per phase in A: fundamental, all harmonics together (RMS), the largest order, the triplen part.
+    Judging in A, not %, avoids false alarms at small currents; triplens add up in the neutral."""
+    if not len(h):
+        return html.Div()
+    i = h[h.kind == "i"]
+    F = lambda v, nd=2: fmt(v, nd, lang=lang)
+    rows, n_trip = [], None
+    for p in ("l1", "l2", "l3", "n"):
+        ip = i[i.phase == p].set_index("order")["avg"]
+        if not len(ip):
+            continue
+        hh = ip[ip.index > 1]
+        h_rms = float((hh ** 2).sum() ** 0.5) if len(hh) else None
+        trip = float((ip.reindex(TRIPLEN).fillna(0) ** 2).sum() ** 0.5)
+        top = hh.idxmax() if len(hh) and hh.max() > 0 else None
+        if p == "n":
+            n_trip = trip
+        rows.append(html.Tr([html.Td(p.upper()), html.Td(F(ip.get(1))), html.Td(html.B(F(h_rms))),
+                             html.Td(f"{top}. · {F(hh[top])} A" if top is not None else "–"), html.Td(F(trip))]))
+    head = html.Tr([html.Th(""), html.Th(t(lang, "hs_fund")), html.Th(t(lang, "hs_rms")), html.Th(t(lang, "hs_top")),
+                    html.Th(t(lang, "hs_trip"))])
+    note = t(lang, "hs_note")
+    if n_trip is not None and n_trip >= 0.5:
+        note = t(lang, "hs_neutral").format(F(n_trip)) + " " + note
+    return html.Div(className="hsum", children=[
+        html.H3(t(lang, "hs_title")),
+        html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(rows)])),
+        html.P(note, className="small")])
 
 
 # =============================================================================================
@@ -1069,6 +1104,8 @@ def page_admin(ds: DataSource, lang: str):
     st = ds.status_events(25)
     st["time"] = st["t"].dt.strftime("%d %b %H:%M:%S")
     out.append(card(t(lang, "status_log"), [table(st[["time", "meter_id", "event", "detail"]])]))
+    out.append(alarm_report_card(lang))
+    out.append(audit_card(lang))
     return out
 
 
@@ -1171,9 +1208,81 @@ def export_href(d0: str, d1: str, meters: list[str], res: str, fmt_: str) -> str
     return f"/export.csv?from={d0}&to={d1}&meters={','.join(meters)}&res={res}&fmt={fmt_}"
 
 
+def alarm_frame(lang: str, days: int | None = 30) -> pd.DataFrame:
+    """Alarm report: one row per level change of a meter, newest first, in readable words."""
+    df = eventlog.read("alarms", days)
+    lvl = lambda x: t(lang, "lvl_" + x) if x else "–"
+    def detail(r):
+        out = []
+        for code in filter(None, r["hard"].split(";")):
+            k, *arg = code.split(":")
+            out.append(t(lang, k).format(*arg))
+        sigs = [SIG_LABEL.get(x, x) for x in filter(None, r["signals"].split(";"))]
+        if sigs:
+            out.append(", ".join(sigs))
+        for code in filter(None, r["causes"].split(";")):
+            k, *arg = code.split(":")
+            out.append("→ " + t(lang, k).format(*arg))
+        return " · ".join(out) or "–"
+    return pd.DataFrame({t(lang, "col_time"): df["t"].dt.strftime("%d.%m.%Y %H:%M"), t(lang, "col_meter"): df["meter"],
+                         t(lang, "col_from"): df["from"].map(lvl), t(lang, "col_to"): df["to"].map(lvl),
+                         t(lang, "col_detail"): [detail(r) for _, r in df.iterrows()]})
+
+
+def alarm_report_card(lang: str):
+    df = alarm_frame(lang, 30)
+    body = (html.Div(className="scroll", children=html.Table(className="t", children=[
+                html.Thead(html.Tr([html.Th(c) for c in df.columns])),
+                html.Tbody([html.Tr([html.Td(v) for v in r]) for r in df.itertuples(index=False)])]))
+            if len(df) else html.Div(t(lang, "rep_alarm_none"), className="empty"))
+    return card(t(lang, "rep_alarm_title"), [body], right=html.A("CSV", href="/report/alarms.csv", className="btn-s"),
+                why=t(lang, "rep_alarm_why"))
+
+
+def audit_card(lang: str):
+    df = eventlog.read("audit", 30)
+    ev = lambda e: t(lang, "ev_" + e) if t(lang, "ev_" + e) != "ev_" + e else e
+    body = (html.Div(className="scroll", children=html.Table(className="t", children=[
+                html.Thead(html.Tr([html.Th(t(lang, k)) for k in ("col_time", "col_user", "col_role", "col_event", "col_detail", "col_ip")])),
+                html.Tbody([html.Tr([html.Td(f"{r.t:%d.%m.%Y %H:%M:%S}"), html.Td(r.user or "–"), html.Td(r.role or "–"),
+                                     html.Td(ev(r.event)), html.Td(r.detail or "–", className="small"), html.Td(r.ip, className="mono")])
+                            for r in df.itertuples(index=False)])]))
+            if len(df) else html.Div(t(lang, "audit_none"), className="empty"))
+    return card(t(lang, "audit_title"), [body], right=html.A("CSV", href="/report/audit.csv", className="btn-s"),
+                why=t(lang, "audit_why"))
+
+
 def install_files(server, ds: DataSource, files_dir: str | None):
     from flask import Response, abort, send_from_directory
     from markupsafe import escape
+
+    @server.after_request
+    def audit_downloads(resp):                         # audit log: every file, export and report handed out
+        from flask import request
+        if resp.status_code == 200 and request.path.startswith(("/download/", "/export.csv", "/report/")):
+            me = auth.current()
+            q = request.query_string.decode()[:200]
+            eventlog.append("audit", user=me["user"], role=me["role"], event="download",
+                            detail=request.path + ("?" + q if q else ""),
+                            ip=request.headers.get("X-Forwarded-For", request.remote_addr or "?").split(",")[0].strip())
+        return resp
+
+    @server.route("/report/alarms.csv")
+    def report_alarms():
+        if not auth.allowed(auth.current()["role"], "/files"):
+            abort(404)
+        df = alarm_frame("en", None)
+        return Response(csv_text(df, "std"), mimetype="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="alarm_report.csv"'})
+
+    @server.route("/report/audit.csv")
+    def report_audit():
+        if auth.current()["role"] != "admin":
+            abort(404)
+        df = eventlog.read("audit", None)
+        df["t"] = df["t"].dt.strftime("%Y-%m-%d %H:%M:%S")
+        return Response(csv_text(df, "std"), mimetype="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="audit_log.csv"'})
 
     @server.route("/download/<path:name>")
     def download(name):
@@ -1369,6 +1478,7 @@ def page_files(ds: DataSource, lang: str, files_dir: str | None, me: dict):
             html.A("HTML / PDF", href="/report/en50160.html", target="_blank", className="btn-s"),
             html.A("CSV", href="/report/en50160.csv", className="btn-s")])]),
     ]))
+    out.append(alarm_report_card(lang))
     if files_dir and os.path.isdir(files_dir):            # the files of the synced folder, as before
         groups: dict[str, list] = {}
         for name in sorted(os.listdir(files_dir), reverse=True):

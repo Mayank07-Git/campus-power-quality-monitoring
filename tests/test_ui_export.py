@@ -74,3 +74,32 @@ def test_power_factor_is_p_over_s():
     assert abs(app.power_factor(500.0, 1000.0) - 0.5) < 1e-12
     assert abs(app.power_factor(-500.0, 1000.0) - 0.5) < 1e-12          # sign of P (import/export) does not matter
     assert app.power_factor(500.0, None) is None and app.power_factor(500.0, 0.0) is None
+
+
+def test_event_logs_audit_and_alarm_changes(tmp_path, monkeypatch):
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "dashboard"))
+    import eventlog
+    monkeypatch.setenv("ITS_STATE_DIR", str(tmp_path / "s"))
+    assert eventlog.read("audit").empty
+    eventlog.append("audit", user="anna", role="team", event="login", ip="1.2.3.4")
+    eventlog.append("alarms", meter="R3105", **{"from": "normal", "to": "notice"}, signals="thd_i_l2_pct")
+    a = eventlog.read("audit")
+    assert list(a["user"]) == ["anna"] and a["event"].iloc[0] == "login"
+    assert eventlog.last_levels() == {"R3105": "notice"}
+
+
+def test_harmonic_summary_in_amps_and_neutral_note():
+    import sys, os
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "dashboard"))
+    import pandas as pd
+    import app
+    rows = []
+    for p, f in (("l1", 2.5), ("l2", 1.7), ("l3", 0.9), ("n", 0.3)):
+        for o, a in ((1, f), (3, 0.7), (5, 0.6), (9, 0.5)):
+            rows.append(("i", p, o, a if p != "n" or o != 3 else 1.7))
+    h = pd.DataFrame(rows, columns=["kind", "phase", "order", "avg"])
+    txt = str(app.harmonic_summary(h, "en"))
+    assert "Harmonic current in numbers" in txt and "3. · 1.70 A" in txt     # largest in N = 3rd
+    assert "neutral carries" in txt                                         # triplens add up in N
+    assert str(app.harmonic_summary(h.iloc[0:0], "en")) == str(app.html.Div())
