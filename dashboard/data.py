@@ -410,9 +410,14 @@ class DataSource:
         day = last.date()
         midnight = dt.datetime.combine(day, dt.time(0), TZ)
         hist = self.series_10min(list(al.BAND_SIGNALS) + ["p_total_w"], METERS, midnight - dt.timedelta(days=42), midnight)
-        today = self.series_1min(list(al.BAND_SIGNALS), METERS, midnight, last + dt.timedelta(minutes=1))
-        band = al.bands(hist[hist["signal"].isin(list(al.BAND_SIGNALS))], day)
-        devs = al.drop_low_current_thd(al.deviations(today, band), today)
+        # from 1 h before midnight: no blind spot after 00:00, and "since" shows when a deviation really began
+        today = self.series_1min(list(al.BAND_SIGNALS), METERS, midnight - dt.timedelta(hours=1), last + dt.timedelta(minutes=1))
+        hb = hist[hist["signal"].isin(list(al.BAND_SIGNALS))]
+        band = al.bands(hb, day)
+        prev = al.bands(hb[pd.to_datetime(hb["t"]) < pd.Timestamp(midnight - dt.timedelta(days=1))], day - dt.timedelta(days=1))
+        if len(prev):
+            prev = prev[prev["slot"] >= (24 * 60 - 60) // al.SLOT_MIN].assign(slot=lambda x: x["slot"] - 24 * 60 // al.SLOT_MIN)
+        devs = al.drop_low_current_thd(al.deviations(today, pd.concat([prev, band], ignore_index=True), day=day), today)
         ready = set(band.loc[band["n_days"] >= al.MIN_DAYS, "meter_id"]) if len(band) else set()
         hard: dict[str, list[str]] = {}
         seen, lm = self.last_seen(), self.latest_minute()

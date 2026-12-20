@@ -30,8 +30,9 @@ BAND_SIGNALS = {
     "thd_i_l1_pct": "%", "thd_i_l2_pct": "%", "thd_i_l3_pct": "%",
 }
 CAMPUS_SIGNALS = ["p_total_w", "p_l1_w", "p_l2_w", "p_l3_w"]    # summed over the five meters for the overview chart
-MIN_HALF = {"W": 60.0, "A": 0.3, "%": 3.0}                       # smallest band half-width per unit
-MIN_REL = 0.05                                                     # ... or 5 % of the expected value, whichever is larger
+MIN_HALF = {"W": 100.0, "A": 0.5, "%": 3.0}                       # smallest band half-width per unit
+MIN_REL = 0.10                                                     # ... or 10 % of the expected value, whichever is larger
+DROP_SHARE = 0.5      # power "below normal" only counts when it falls under half of the expected value
 
 # Days that behave like a Sunday: NRW public holidays and the TH Koeln Christmas break.
 # Assumption: break 24.12.2026-01.01.2027; check against the official TH Koeln calendar and extend as needed.
@@ -102,7 +103,18 @@ def bands(hist: pd.DataFrame, day: dt.date, units: dict[str, str] | None = None)
     return pd.DataFrame(rows, columns=cols)
 
 
-def deviations(today: pd.DataFrame, band: pd.DataFrame, min_minutes: int = MIN_MINUTES) -> pd.DataFrame:
+def counts(signal: str, direction: str, value: float, expected: float) -> bool:
+    """Which deviations mean something. Less current or less distortion is never a fault;
+    less power only when it drops below half of the expected value (something switched off or a supply problem)."""
+    if direction == "up":
+        return True
+    if signal.startswith("p_"):
+        return value < DROP_SHARE * expected
+    return False
+
+
+def deviations(today: pd.DataFrame, band: pd.DataFrame, min_minutes: int = MIN_MINUTES,
+               day: dt.date | None = None) -> pd.DataFrame:
     """Signals whose newest 1-min values have been outside their band for >= min_minutes in a row.
 
     today: columns meter_id, signal, t (local), avg  -- 1-min means of today.
@@ -113,7 +125,12 @@ def deviations(today: pd.DataFrame, band: pd.DataFrame, min_minutes: int = MIN_M
         return pd.DataFrame(columns=cols)
     d = today.copy()
     t = pd.to_datetime(d["t"])
-    d["slot"] = (t.dt.hour * 60 + t.dt.minute) // SLOT_MIN
+    if day is None:
+        d["slot"] = (t.dt.hour * 60 + t.dt.minute) // SLOT_MIN
+    else:                                           # minutes before midnight of `day` get negative slots (yesterday's band)
+        mid = pd.Timestamp(dt.datetime.combine(day, dt.time(0)))
+        tt = t.dt.tz_localize(None) if t.dt.tz is not None else t
+        d["slot"] = ((tt - mid).dt.total_seconds() // 60 // SLOT_MIN).astype(int)
     d = d.merge(band[band["n_days"] >= MIN_DAYS], on=["meter_id", "signal", "slot"], how="inner")
     out = []
     for (m, s), g in d.sort_values("t").groupby(["meter_id", "signal"]):
@@ -125,7 +142,7 @@ def deviations(today: pd.DataFrame, band: pd.DataFrame, min_minutes: int = MIN_M
                 if not f:
                     break
                 run += 1
-            if run >= min_minutes:
+            if run >= min_minutes and counts(s, direction, float(g["avg"].iloc[-1]), float(g["mean"].iloc[-1])):
                 last = g.iloc[-1]
                 out.append((m, s, g["t"].iloc[-run], run, float(last["avg"]), float(last["mean"]),
                             float(last["lo"]), float(last["hi"]), direction))
@@ -169,8 +186,9 @@ def likely_cause(devs: pd.DataFrame, now: dt.datetime) -> list[str]:
     for p in ("l1", "l2", "l3"):
         if (f"p_{p}_w", "up") in up and (f"i_{p}_a", "up") in up:
             causes.append(f"cause_left_on:{p.upper()}" if quiet else f"cause_new_load:{p.upper()}")
-        elif (f"p_{p}_w" in sig) != (f"i_{p}_a" in sig) and (f"p_{p}_w" in sig or f"i_{p}_a" in sig):
-            causes.append(f"cause_check_meas:{p.upper()}")
+        elif ((f"p_{p}_w", "up") in up and (f"i_{p}_a", "down") in up) or \
+                ((f"p_{p}_w", "down") in up and (f"i_{p}_a", "up") in up):
+            causes.append(f"cause_check_meas:{p.upper()}")    # power and current move in opposite directions
     thd_up = any(s.startswith("thd_i_") and d == "up" for s, d in up)
     p_dev = any(s.startswith("p_") for s in sig)
     if (thd_up or ("i_n_a", "up") in up) and not p_dev:

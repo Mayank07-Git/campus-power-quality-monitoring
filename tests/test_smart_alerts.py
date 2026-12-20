@@ -82,7 +82,26 @@ def test_decision_matrix_and_likely_cause():
     assert st["R3105"]["level"] == "alarm"
     assert st["R2115"]["level"] == "learning" and st["R3214"]["level"] == "normal"
     one = al.meter_status(["R2239"], devs.iloc[[1]], {}, set(), now)["R2239"]
-    assert one["level"] == "notice" and "cause_check_meas:L2" in one["causes"]
+    assert one["level"] == "notice" and one["causes"] == []          # one signal alone: no guessed cause
+    opp = devs.copy()
+    opp.loc[1, "direction"] = "down"                                     # P up while I down: physically odd
+    assert "cause_check_meas:L2" in al.meter_status(["R2239"], opp, {}, set(), now)["R2239"]["causes"]
+
+
+def test_only_meaningful_directions_count():
+    assert al.counts("i_l1_a", "up", 4.0, 3.0) and not al.counts("i_l1_a", "down", 0.9, 1.2)
+    assert not al.counts("thd_i_l1_pct", "down", 42.0, 47.6)            # less distortion is never a fault
+    assert not al.counts("p_l1_w", "down", 400.0, 500.0) and al.counts("p_l1_w", "down", 200.0, 500.0)
+
+
+def test_deviation_started_before_midnight_keeps_real_start():
+    b = al.bands(history(), DAY)
+    prev = b.assign(slot=b["slot"] - 24 * 60 // al.SLOT_MIN)             # same band used for yesterday's last hour
+    mid = dt.datetime.combine(DAY, dt.time(0))
+    t = [mid - dt.timedelta(minutes=30) + dt.timedelta(minutes=k) for k in range(40)]
+    today = pd.DataFrame({"meter_id": "R2239", "signal": "p_l2_w", "t": t, "avg": 5000.0})
+    d = al.deviations(today, pd.concat([prev, b]), day=DAY)
+    assert len(d) == 1 and d["since"].iloc[0] == t[0] and d["minutes"].iloc[0] == 40
 
 
 def hourly(days=40):
@@ -115,3 +134,30 @@ def test_thd_at_low_current_does_not_count():
     assert list(left["signal"]) == ["p_l1_w"]                               # THD-I L2 at 1.2 A dropped
     today.loc[0, "avg"] = 5.0
     assert len(al.drop_low_current_thd(devs, today)) == 2                    # at 5 A it counts
+
+
+def test_acknowledge_shelve_undo_and_worse_level(tmp_path, monkeypatch):
+    import os, sys
+    sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "dashboard"))
+    import eventlog, app
+    monkeypatch.setenv("ITS_STATE_DIR", str(tmp_path / "s"))
+    now = pd.Timestamp.now().floor("s")
+    ts = lambda m: f"{now - pd.Timedelta(minutes=m):%Y-%m-%d %H:%M:%S}"
+    eventlog.append("alarms", t=ts(60), meter="R3236", **{"from": "normal", "to": "notice"})
+    assert app.ack_state("R3236", "notice") is None
+    eventlog.append("acks", t=ts(50), meter="R3236", action="ack", level="notice", reason="checked_ok", user="thomas")
+    st = app.ack_state("R3236", "notice")
+    assert st["kind"] == "ack" and st["user"] == "thomas"
+    assert app.ack_state("R3236", "warning") is None                     # got worse: needs a new acknowledgement
+    assert app.ack_state("R3236", "normal") is None
+    eventlog.append("acks", t=ts(40), meter="R3236", action="undo", reason="undo", user="thomas")
+    assert app.ack_state("R3236", "notice") is None
+    eventlog.append("acks", t=ts(30), meter="R3236", action="shelve", reason="shelved", user="thomas",
+                    until=f"{now + pd.Timedelta(hours=4):%Y-%m-%d %H:%M:%S}")
+    assert app.ack_state("R3236", "warning")["kind"] == "shelve"
+    eventlog.append("alarms", t=ts(20), meter="R3236", **{"from": "notice", "to": "normal"})
+    eventlog.append("alarms", t=ts(10), meter="R3236", **{"from": "normal", "to": "notice"})
+    eventlog.append("acks", t=ts(5), meter="R3236", action="undo", reason="undo", user="thomas")
+    assert app.ack_state("R3236", "notice") is None                     # new episode, nothing acknowledged
+    rep = app.alarm_frame("en", 1)
+    assert "Acknowledged" in rep.columns and rep["Response time"].str.contains("min").any()

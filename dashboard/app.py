@@ -13,11 +13,12 @@ import datetime as dt
 import os
 import re
 import threading
+import time
 
 import duckdb
 import pandas as pd
 import plotly.graph_objects as go
-from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
+from dash import ALL, Dash, Input, Output, State, ctx, dcc, html, no_update
 
 import auth
 import eventlog
@@ -230,6 +231,8 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         dcc.Store(id="lang", storage_type="local", data="en"),
         dcc.Store(id="theme", storage_type="local", data="light"),
         dcc.Store(id="theme-applied"),
+        dcc.Store(id="ack-open"),                       # meter whose acknowledge form is open (pauses the page refresh)
+        dcc.Store(id="ack-ver", data=0),
         dcc.Interval(id="tick", interval=60_000),
         dcc.Interval(id="fast", interval=LIVE_REFRESH_MS),
         html.Header(className="top", children=[
@@ -312,6 +315,64 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         lp = ds.live_power_kw()
         return no_update if lp is None else power_kpi(lang, lp["kw"])
 
+    @app.callback(Output("md-meter", "value"), Output("md-signal", "value"), Output("md-range", "value"),
+                  Input("md-meter", "id"), State("url", "search"))
+    def meter_from_link(_id, search):
+        """/meter?m=R3236&sig=i (link from an alert): preselect meter, signal group and 6 h."""
+        q = dict(x.split("=", 1) for x in (search or "").lstrip("?").split("&") if "=" in x)
+        if q.get("m") not in METERS:
+            return no_update, no_update, no_update
+        return q["m"], q.get("sig") if q.get("sig") in SIGNAL_GROUPS else "p", "6h"
+
+    ACK_IDS = ("ack-btn", "ack-sh4", "ack-shtom", "ack-save", "ack-cancel", "ack-undo")
+
+    @app.callback(Output("ack-open", "data"), Output("ack-ver", "data"),
+                  [Input({"type": k, "meter": ALL}, "n_clicks") for k in ACK_IDS],
+                  State({"type": "ack-reason", "meter": ALL}, "value"), State({"type": "ack-note", "meter": ALL}, "value"),
+                  State("ack-ver", "data"), prevent_initial_call=True)
+    def ack_action(*args):
+        """Acknowledge / shelve / undo. Only admin and staff (electricians); everything goes to state/acks.csv."""
+        ver = args[-1] or 0
+        trig = ctx.triggered_id
+        if not isinstance(trig, dict) or not ctx.triggered or not ctx.triggered[0]["value"]:
+            return no_update, no_update                  # a button was only (re)drawn, not clicked
+        me = auth.current()
+        if me["role"] not in auth.ACK_ROLES:
+            return None, ver + 1
+        m, kind = trig["meter"], trig["type"]
+        if kind == "ack-btn":
+            ACK_TYPING[me["user"]] = time.time()
+            return m, ver + 1
+        ACK_TYPING.pop(me["user"], None)
+        if kind == "ack-cancel":
+            return None, ver + 1
+        st = ds.alert_state(wait=1.0)
+        info = st["status"].get(m) if st and st is not PENDING else None
+        level = info["level"] if info else ""
+        sigs = ";".join(sorted(set(info["devs"]["signal"]))) if info is not None and len(info["devs"]) else ""
+        log = dict(meter=m, level=level, user=me["user"], role=me["role"], signals=sigs)
+        now = dt.datetime.now()
+        if kind == "ack-save":
+            vals = {s_["id"]["meter"]: s_.get("value") for s_ in ctx.states_list[0]}
+            notes = {s_["id"]["meter"]: s_.get("value") for s_ in ctx.states_list[1]}
+            reason = vals.get(m)
+            if not reason:
+                ACK_TYPING[me["user"]] = time.time()
+                return m, ver + 1                        # reason is required; keep the form open
+            eventlog.append("acks", action="ack", reason=reason, note=(notes.get(m) or "").strip()[:300], **log)
+        elif kind in ("ack-sh4", "ack-shtom"):
+            until = now + dt.timedelta(hours=4) if kind == "ack-sh4" else \
+                dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(8))
+            eventlog.append("acks", action="shelve", reason="shelved", until=f"{until:%Y-%m-%d %H:%M:%S}", **log)
+        elif kind == "ack-undo":
+            eventlog.append("acks", action="undo", reason="undo", **log)
+        return None, ver + 1
+
+    @app.callback(Output("alert-panel", "children"), Input("ack-ver", "data"), State("ack-open", "data"),
+                  State("lang", "data"), prevent_initial_call=True)
+    def ack_refresh(_v, open_m, lang):
+        return alert_panel(ds, lang or "en", open_m)
+
     last_pages = {}                                   # (path, lang) -> last good page, shown while the DB is busy
 
     @app.callback(Output("page", "children"), Input("url", "pathname"), Input("lang", "data"), Input("tick", "n_intervals"),
@@ -320,6 +381,8 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         set_theme(theme)
         me = auth.current()
         path = path or "/"
+        if ctx.triggered_id == "tick" and time.time() - ACK_TYPING.get(me["user"], 0) < 600:
+            return no_update                            # this user is typing an acknowledgement: do not wipe the form
         if ctx.triggered_id == "tick" and path in NO_TICK:
             key = SLOW_KEY.get(path)            # slow page: refresh while computing and once right after
             if key is None or not (ds.pending(key) or ds.heavy_age(key) < 150):
@@ -535,17 +598,99 @@ def status_lines(info: dict, lang: str) -> list:
     return out
 
 
-def alert_panel(ds: DataSource, lang: str):
+ACK_TYPING: dict[str, float] = {}      # user -> time the acknowledge form was opened (pauses that user's page refresh)
+ACK_REASONS = ["checked_ok", "known_test", "known_use", "maintenance", "fault_fixed", "fault_open", "meas_problem", "false_alarm"]
+ACTIVE = ("notice", "warning", "alarm")
+SIG_GROUP_OF = lambda sig: "thdi" if sig.startswith("thd_i") else ("i" if sig.startswith("i_") else ("p" if sig.startswith("p_") else "u"))
+
+
+def episode_start(m: str):
+    """When the meter last left normal (from the alarm log); None if unknown."""
+    a = eventlog.read("alarms", 7)
+    a = a[(a["meter"] == m) & a["to"].isin(ACTIVE) & ~a["from"].isin(ACTIVE)]
+    return a["t"].iloc[0] if len(a) else None
+
+
+def ack_state(m: str, level: str, now: pd.Timestamp | None = None) -> dict | None:
+    """Current acknowledgement or shelving of a meter's alert.
+    An acknowledgement holds until the meter returns to normal or gets worse than the level that was acknowledged."""
+    if level not in ACTIVE:
+        return None
+    now = now or pd.Timestamp.now()
+    k = eventlog.read("acks", 7)
+    k = k[k["meter"] == m]
+    if k.empty:
+        return None
+    start = episode_start(m)
+    since = start if start is not None else now - pd.Timedelta(hours=24)
+    for r in k.itertuples(index=False):                   # newest first; the latest decision wins
+        if r.action == "undo":
+            return None
+        if r.action == "shelve" and pd.to_datetime(r.until, errors="coerce") > now:
+            return {"kind": "shelve", **r._asdict()}
+        if r.action == "ack" and r.t >= since and al.LEVEL_ORDER[level] >= al.LEVEL_ORDER.get(r.level, 4):
+            return {"kind": "ack", **r._asdict()}
+    return None
+
+
+def action_steps(info: dict) -> list[str]:
+    """Suggested checks for this alert, from the hard limits and likely causes (texts in i18n)."""
+    keys = [h.split(":")[0].replace("hard_", "act_") for h in info["hard"]]
+    keys += [c.split(":")[0].replace("cause_", "act_") for c in info["causes"]]
+    return list(dict.fromkeys(keys)) or ["act_default"]
+
+
+def alert_row(m: str, info: dict, lang: str, me: dict, open_m: str | None):
+    level = info["level"]
+    lines = status_lines(info, lang)
+    st = ack_state(m, level)
+    may = me["role"] in auth.ACK_ROLES
+    cls = "alert-row" + (" acked" if st else (" open" if level in ACTIVE else ""))
+    kids = [html.Div([html.Span(m, className="mono"), html.Span(t(lang, "lvl_" + level), className=LEVEL_CHIP[level])],
+                     className="alert-head"),
+            html.Ul([html.Li(x) for x in lines], className="small") if lines else None]
+    if level not in ACTIVE:
+        return html.Div(className=cls, children=kids)
+    if st:
+        when = f"{pd.Timestamp(st['t']):%d.%m. %H:%M}"
+        txt = (t(lang, "ack_shelved").format(until=f"{pd.Timestamp(st['until']):%d.%m. %H:%M}", user=st["user"])
+               if st["kind"] == "shelve" else
+               t(lang, "ack_done").format(user=st["user"], when=when, reason=t(lang, "rsn_" + st["reason"])))
+        kids.append(html.Div([html.Span("✓ " + txt), html.Span(f" – {st['note']}", className="note") if st.get("note") else None],
+                             className="ack-info small"))
+    sig = info["devs"]["signal"].iloc[0] if len(info["devs"]) else None
+    href = f"/meter?m={m}" + (f"&sig={SIG_GROUP_OF(sig)}" if sig else "")
+    kids.append(html.Details([html.Summary(t(lang, "act_title")),
+                              html.Ol([html.Li(x) for k in action_steps(info)
+                                       for x in re.split(r"\s*\d\)\s*", t(lang, k)) if x], className="small")], className="acts"))
+    btns = [dcc.Link(t(lang, "ack_open_meter"), href=href, className="btn-s")]
+    if may and not st:
+        btns = [html.Button(t(lang, "ack_btn"), id={"type": "ack-btn", "meter": m}, className="btn-s btn-accent", n_clicks=0),
+                html.Button(t(lang, "shelve_4h"), id={"type": "ack-sh4", "meter": m}, className="btn-s", n_clicks=0),
+                html.Button(t(lang, "shelve_tom"), id={"type": "ack-shtom", "meter": m}, className="btn-s", n_clicks=0)] + btns
+    elif may and st:
+        btns = [html.Button(t(lang, "ack_undo"), id={"type": "ack-undo", "meter": m}, className="btn-s", n_clicks=0)] + btns
+    kids.append(html.Div(btns, className="ack-btns"))
+    if may and open_m == m and not st:
+        kids.append(html.Div(className="ack-form", children=[
+            html.Label([t(lang, "ack_reason"), dcc.Dropdown([{"label": t(lang, "rsn_" + r), "value": r} for r in ACK_REASONS],
+                                                           None, id={"type": "ack-reason", "meter": m}, clearable=False)]),
+            html.Label([t(lang, "ack_note"), dcc.Textarea(id={"type": "ack-note", "meter": m}, maxLength=300,
+                                                         placeholder=t(lang, "ack_note_ph"), style={"width": "100%", "minHeight": "54px"})]),
+            html.Div([html.Button(t(lang, "ack_save"), id={"type": "ack-save", "meter": m}, className="btn-s btn-accent", n_clicks=0),
+                      html.Button(t(lang, "ack_cancel"), id={"type": "ack-cancel", "meter": m}, className="btn-s", n_clicks=0)],
+                     className="ack-btns"),
+            html.Div(t(lang, "ack_hint"), className="small")]))
+    return html.Div(className=cls, children=kids)
+
+
+def alert_panel(ds: DataSource, lang: str, open_m: str | None = None):
     st = ds.alert_state(wait=3.0)
     if st is PENDING or not st:
         return [html.Div(tx(lang, "preparing"), className="empty")]
-    rows = []
-    for m, info in sorted(st["status"].items(), key=lambda kv: (al.LEVEL_ORDER[kv[1]["level"]], kv[0])):
-        lines = status_lines(info, lang)
-        rows.append(html.Div(className="alert-row", children=[
-            html.Div([html.Span(m, className="mono"), html.Span(t(lang, "lvl_" + info["level"]), className=LEVEL_CHIP[info["level"]])],
-                     className="alert-head"),
-            html.Ul([html.Li(x) for x in lines], className="small") if lines else None]))
+    me = auth.current()
+    rows = [alert_row(m, info, lang, me, open_m)
+            for m, info in sorted(st["status"].items(), key=lambda kv: (al.LEVEL_ORDER[kv[1]["level"]], kv[0]))]
     return rows + [html.P(t(lang, "alert_computed").format(f"{st['computed']:%H:%M}"), className="small")]
 
 
@@ -612,11 +757,11 @@ def page_overview(ds: DataSource, lang: str):
         health_rows.append(html.Div(className="health-row", children=[
             html.Span(m, className="mono"), html.Div(className="bar", children=html.Span(style={"width": f"{pct:.1f}%",
                                                      "background": c["l1"] if pct >= 99 else (ACCENT if pct >= 95 else c["bad"])})),
-            html.Span(f"{F(pct, 1)} %", style={"textAlign": "right"})]))
+            html.Span(f"{F(pct, 1)} %" if v is not None and pd.notna(v) else "–", style={"textAlign": "right"})]))
     side = html.Section(className="card side", children=[
         html.Div(className="card-head", children=[html.H2(t(lang, "attention"))]),
         html.P(t(lang, "alerts_why"), className="why"),
-        *alert_panel(ds, lang),
+        html.Div(id="alert-panel", className="alert-list", children=alert_panel(ds, lang)),
         html.Details([html.Summary(t(lang, "alert_how_t")), html.Ol([html.Li(t(lang, k)) for k in ("ah1", "ah2", "ah3", "ah4")],
                                                                      className="small", style={"paddingLeft": "18px"})]),
         html.H3(t(lang, "data_health")), *health_rows,
@@ -1224,9 +1369,53 @@ def alarm_frame(lang: str, days: int | None = 30) -> pd.DataFrame:
             k, *arg = code.split(":")
             out.append("→ " + t(lang, k).format(*arg))
         return " · ".join(out) or "–"
+    acks = eventlog.read("acks", None)
+    acks = acks[acks["action"].isin(["ack", "shelve"])].sort_values("t")
+    by, rsn, resp = [], [], []
+    for _, r in df.iterrows():
+        a = None
+        if r["to"] in ACTIVE and len(acks):
+            later = df[(df["meter"] == r["meter"]) & (df["t"] > r["t"])]
+            end = later["t"].min() if len(later) else pd.Timestamp.max
+            c = acks[(acks["meter"] == r["meter"]) & (acks["t"] >= r["t"]) & (acks["t"] < end)]
+            a = c.iloc[0] if len(c) else None
+        if a is None:
+            by.append("–" if r["to"] in ACTIVE else ""), rsn.append(""), resp.append("")
+            continue
+        by.append(f"{a['user']} · {a['t']:%d.%m. %H:%M}")
+        rsn.append(t(lang, "rsn_" + a["reason"]) + (f": {a['note']}" if a["note"] else ""))
+        resp.append(f"{(a['t'] - r['t']).total_seconds() / 60:.0f} min")
     return pd.DataFrame({t(lang, "col_time"): df["t"].dt.strftime("%d.%m.%Y %H:%M"), t(lang, "col_meter"): df["meter"],
                          t(lang, "col_from"): df["from"].map(lvl), t(lang, "col_to"): df["to"].map(lvl),
-                         t(lang, "col_detail"): [detail(r) for _, r in df.iterrows()]})
+                         t(lang, "col_detail"): [detail(r) for _, r in df.iterrows()],
+                         t(lang, "col_ackby"): by, t(lang, "col_reason"): rsn, t(lang, "col_resp"): resp})
+
+
+def alert_feedback_card(lang: str):
+    """Last 30 days per meter: how many alerts, how many acknowledged, how fast, how many false alarms (tuning input)."""
+    a = eventlog.read("alarms", 30)
+    k = eventlog.read("acks", 30)
+    starts = a[a["to"].isin(ACTIVE) & ~a["from"].isin(ACTIVE)]
+    rows = []
+    for m in METERS:
+        n = int((starts["meter"] == m).sum())
+        km = k[(k["meter"] == m) & (k["action"] == "ack")]
+        if not n and km.empty:
+            continue
+        resp = []
+        for _, r in starts[starts["meter"] == m].iterrows():
+            c = km[km["t"] >= r["t"]]
+            if len(c):
+                resp.append((c["t"].min() - r["t"]).total_seconds() / 60)
+        fa = km[km["reason"] == "false_alarm"]
+        sigs = pd.Series(";".join(fa["signals"]).split(";")).replace("", pd.NA).dropna().value_counts()
+        rows.append(html.Tr([html.Td(m, className="mono"), html.Td(n), html.Td(len(km)),
+                             html.Td(f"{pd.Series(resp).median():.0f} min" if resp else "–"), html.Td(len(fa)),
+                             html.Td(", ".join(f"{SIG_LABEL.get(x, x)} ({c})" for x, c in sigs.head(3).items()) or "–")]))
+    head = html.Tr([html.Th(t(lang, k_)) for k_ in ("col_meter", "fb_alerts", "fb_acked", "fb_resp", "fb_false", "fb_sigs")])
+    body = (html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(rows)]))
+            if rows else html.Div(t(lang, "fb_none"), className="empty"))
+    return card(t(lang, "fb_title"), [body], why=t(lang, "fb_why"))
 
 
 def alarm_report_card(lang: str):
@@ -1394,8 +1583,10 @@ def page_status(ds: DataSource, lang: str):
             html.Small(f"{t(lang, 'st_last')}: {last}" + ("" if on else f" · {t(lang, 'st_offline')}"))]))
     return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_status"), className="crumb"),
                                                           html.H1(t(lang, "st_title"))])]),
-            head, html.Div(rows, className="status-list"), html.P(t(lang, "st_note"), className="small"),
-            smart_alert_card(ds, lang), live_readings_card(ds, lang)]
+            head, card(t(lang, "attention"), [html.Div(id="alert-panel", className="alert-list", children=alert_panel(ds, lang))],
+                       why=t(lang, "alerts_why")),
+            html.Div(rows, className="status-list"), html.P(t(lang, "st_note"), className="small"),
+            smart_alert_card(ds, lang), alert_feedback_card(lang), live_readings_card(ds, lang)]
 
 
 def smart_alert_card(ds: DataSource, lang: str):
