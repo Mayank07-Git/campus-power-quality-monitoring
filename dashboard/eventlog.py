@@ -1,5 +1,6 @@
 """Small append-only logs kept on the dashboard machine (not in git, not in sciebo).
 
+acks.csv   - acknowledgements and shelving of smart alerts (who, when, reason, note)
 audit.csv  - sign-in, sign-out, password changes, downloads (who, when, from where)
 alarms.csv - every change of a meter's smart-alert level (normal -> notice -> warning -> alarm and back)
 
@@ -17,6 +18,7 @@ import pandas as pd
 FIELDS = {
     "audit": ["t", "user", "role", "event", "detail", "ip"],
     "alarms": ["t", "meter", "from", "to", "hard", "signals", "causes"],
+    "acks": ["t", "meter", "action", "level", "reason", "note", "user", "role", "until", "signals"],
 }
 _lock = threading.Lock()
 

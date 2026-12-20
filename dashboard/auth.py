@@ -16,7 +16,8 @@ Roles and what they see
   admin      everything, incl. Admin page and full day files (.db)
   team       everything (group 3)
   professor  all analysis pages incl. NILM lab and Forecast, reports and files
-  staff      IT and electricians: status (phone), overview, meter detail, power quality, reports
+  staff      IT and electricians: status (phone), overview, meter detail, power quality, reports;
+             may acknowledge and shelve smart alerts (as admin)
   guest      other groups: overview, status, meter detail, power quality, reports (no NILM / Forecast / Admin)
 """
 from __future__ import annotations
@@ -40,6 +41,7 @@ ROLES = {
     "staff": {"pages": ["/status", "/", "/meter", "/plan", "/pq", "/files"], "db_files": False},
     "guest": {"pages": ["/", "/status", "/meter", "/plan", "/pq", "/files"], "db_files": False},
 }
+ACK_ROLES = {"admin", "staff"}     # who may acknowledge or shelve smart alerts: admin, electricians / facility staff
 LOCAL = {"user": "local", "name": "this laptop", "role": "admin"}     # no users file: old behaviour
 NAME_RE = re.compile(r"^[a-z0-9._-]{2,32}$")
 

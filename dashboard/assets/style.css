@@ -166,3 +166,15 @@ table.t thead th { position: sticky; top: 0; z-index: 1; }
 /* meter detail: harmonics summary under the bar chart fills the tile next to the phase table */
 .hsum { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .grid2.eq > .card { display: flex; flex-direction: column; }
+
+/* smart alerts: open (not yet acknowledged) vs acknowledged */
+.alert-list { display: flex; flex-direction: column; gap: 8px; }
+.alert-row.open { border-left: 4px solid var(--warn, #E0A100); }
+.alert-row.acked { opacity: .72; border-left: 4px solid var(--line-2); }
+.ack-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.ack-form { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 6px; background: var(--card-2); }
+.ack-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ack-info .note { color: var(--ink-2); font-style: italic; }
+.acts summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+.acts ol { margin: 4px 0 0; padding-left: 18px; }
+.ack-form textarea { color: var(--ink); background: var(--card); border: 1px solid var(--line-2); border-radius: 6px; padding: 6px 8px; font: inherit; }
