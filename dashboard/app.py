@@ -1060,9 +1060,8 @@ def page_pq(ds: DataSource, lang: str):
         wk = en_week(ds, en)                        # last complete week: the one with verdicts
         if wk:
             out.append(en_card(wk, lang, tx(lang, "wk_complete"), report=True))
-            out.append(html.Div(className="grid2", children=[
-                card(t(lang, "share_title"), [graph(limit_share_fig(wk, lang))], why=t(lang, "share_why")),
-                card(t(lang, "fail_title"), [html.P(t(lang, "fail_text"), className="why")])]))
+            out.append(card(t(lang, "share_title"), [graph(limit_share_fig(wk, lang))], why=t(lang, "share_why")))
+            out.append(card(t(lang, "fail_title"), [html.P(t(lang, "fail_text"), className="why")]))
         run = en_week(ds, en, which="current")       # running week below it, clearly marked as preliminary
         if run and (not wk or run["week"] != wk["week"]):
             out.append(en_card(run, lang, tx(lang, "wk_running"), report=False))
@@ -1532,15 +1531,15 @@ def install_files(server, ds: DataSource, files_dir: str | None):
         return Response(html_out, mimetype="text/html")
 
 
-def live_readings_card(ds: DataSource, lang: str):
+def live_readings_card(ds: DataSource, lang: str, online: list | None = None):
     """One table row per meter, mean of the last 60 s (the curves are on Meter detail)."""
     lm = ds.latest_minute()
     seen = ds.last_seen()
     names = ds.meter_names()
     F = lambda v, nd=0: fmt(v, nd, lang=lang)
     head = html.Tr([html.Th(t(lang, "col_meter")), html.Th(t(lang, "col_loc")), html.Th(t(lang, "col_ptot")),
-                    html.Th("P L1 / L2 / L3 (W)"), html.Th("U L1-N (V)"), html.Th(t(lang, "col_pf")), html.Th("THD-I L1 (%)"),
-                    html.Th(t(lang, "col_last"))])
+                    html.Th("P L1 / L2 / L3 (W)"), html.Th("U L1-N (V)"), html.Th("f (Hz)"), html.Th(t(lang, "col_pf")),
+                    html.Th("THD-I L1 (%)"), html.Th(t(lang, "col_last"))])
     rows = []
     for m in METERS:
         row = lm.loc[m] if m in lm.index else pd.Series(dtype=float)
@@ -1549,8 +1548,11 @@ def live_readings_card(ds: DataSource, lang: str):
         rows.append(html.Tr([html.Td(m, className="mono"), html.Td(f"{JANITZA[m]} · {meter_name(names, m, lang)}"),
                              html.Td(html.B(F((g("p_total_w") or 0) / 1000, 2))),
                              html.Td(f"{F(g('p_l1_w'))} / {F(g('p_l2_w'))} / {F(g('p_l3_w'))}"),
-                             html.Td(F(g("u_l1n_v"), 1)), html.Td(F(power_factor(g("p_l1_w"), g("s_l1_va")), 2)), html.Td(F(g("thd_i_l1_pct"), 1)),
-                             html.Td(f"{seen_t:%H:%M:%S}" if seen_t is not None else "–")]))
+                             html.Td(F(g("u_l1n_v"), 1)), html.Td(F(g("f_hz"), 2)),
+                             html.Td(F(power_factor(g("p_l1_w"), g("s_l1_va")), 2)), html.Td(F(g("thd_i_l1_pct"), 1)),
+                             html.Td((f"{seen_t:%H:%M:%S}" if seen_t is not None else "–") +
+                                     ("" if online is None or m in online else f" · {t(lang, 'st_offline')}"))],
+                            className="" if online is None or m in online else "off"))
     return card(t(lang, "meters_now"), [html.Div(className="scroll", children=html.Table(
         className="t", children=[html.Thead(head), html.Tbody(rows)]))], why=t(lang, "live_why"))
 
@@ -1568,25 +1570,12 @@ def page_status(ds: DataSource, lang: str):
         html.B(t(lang, "st_ok") if ok else t(lang, "st_problem")),
         html.Span(f"{len(online)}/{len(METERS)} {t(lang, 'st_online')} · " +
                   (f"{t(lang, 'delay')}: {age:.1f} min" if age is not None else t(lang, "no_live")))])
-    names = ds.meter_names()
-    rows = []
-    for m in METERS:
-        r = lm.loc[m] if m in lm.index else pd.Series(dtype=float)
-        on = m in online
-        last = seen.loc[m, "t"].strftime("%d %b %H:%M:%S") if m in seen.index else "–"
-        rows.append(html.Div(className="status-row" + ("" if on else " off"), children=[
-            html.Div([html.B(m), html.Small(" " + meter_name(names, m, lang))]),
-            html.Div(className="status-vals", children=[
-                html.Span([fmt(r.get("p_total_w", float("nan")) / 1000, 1), html.Small(" kW")]),
-                html.Span([fmt(r.get("u_l1n_v"), 1), html.Small(" V")]),
-                html.Span([fmt(r.get("f_hz"), 2), html.Small(" Hz")])]),
-            html.Small(f"{t(lang, 'st_last')}: {last}" + ("" if on else f" · {t(lang, 'st_offline')}"))]))
     return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_status"), className="crumb"),
                                                           html.H1(t(lang, "st_title"))])]),
             head, card(t(lang, "attention"), [html.Div(id="alert-panel", className="alert-list", children=alert_panel(ds, lang))],
                        why=t(lang, "alerts_why")),
-            html.Div(rows, className="status-list"), html.P(t(lang, "st_note"), className="small"),
-            smart_alert_card(ds, lang), alert_feedback_card(lang), live_readings_card(ds, lang)]
+            live_readings_card(ds, lang, online), html.P(t(lang, "st_note"), className="small"),
+            smart_alert_card(ds, lang), alert_feedback_card(lang)]
 
 
 def smart_alert_card(ds: DataSource, lang: str):
@@ -1657,7 +1646,7 @@ def page_files(ds: DataSource, lang: str, files_dir: str | None, me: dict):
                                                       ("10min", "10-min means" if lang != "de" else "10-min-Mittel"),
                                                       ("1h", "1-hour energy (kWh)" if lang != "de" else "1-Stunden-Energie (kWh)"),
                                                       ("1s", "1-s values" if lang != "de" else "1-s-Werte"))]
-    out.append(html.Div(className="grid2", children=[
+    out.extend([
         card(t(lang, "f_custom"), [html.Div(className="controls", style={"boxShadow": "none", "border": 0, "padding": 0}, children=[
             html.Label([t(lang, "f_from"), dcc.DatePickerSingle(id="ex-from", date=str(today - dt.timedelta(days=7)), display_format="DD.MM.YYYY")]),
             html.Label([t(lang, "f_to"), dcc.DatePickerSingle(id="ex-to", date=str(today - dt.timedelta(days=1)), display_format="DD.MM.YYYY")]),
@@ -1668,7 +1657,7 @@ def page_files(ds: DataSource, lang: str, files_dir: str | None, me: dict):
             html.Span(t(lang, "f_en"), style={"alignSelf": "center"}),
             html.A("HTML / PDF", href="/report/en50160.html", target="_blank", className="btn-s"),
             html.A("CSV", href="/report/en50160.csv", className="btn-s")])]),
-    ]))
+    ])
     out.append(alarm_report_card(lang))
     if files_dir and os.path.isdir(files_dir):            # the files of the synced folder, as before
         groups: dict[str, list] = {}
