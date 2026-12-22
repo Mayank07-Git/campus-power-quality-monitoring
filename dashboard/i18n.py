@@ -345,6 +345,23 @@ TEXT = {
     "fb_resp": ('Median response', 'Median Reaktionszeit'),
     "fb_false": ('False alarms', 'Fehlalarme'),
     "fb_sigs": ('False alarms by signal', 'Fehlalarme je Signal'),
+    "f_en_title": ('EN 50160 weekly reports', 'EN 50160 Wochenberichte'),
+    "f_en_why": ("One report per week, newest first. A PASS or FAIL needs at least 90 % of the week's values; with less, the report shows NO_DATA.", 'Ein Bericht je Woche, neueste zuerst. PASS oder FAIL braucht mindestens 90 % der Werte der Woche; mit weniger zeigt der Bericht NO_DATA.'),
+    "f_en_none": ('No EN 50160 week yet.', 'Noch keine EN-50160-Woche.'),
+    "f_wk": ('Week', 'Woche'),
+    "f_wk_no": ('Week no.', 'KW'),
+    "f_wk_cov": ('Data coverage (lowest meter)', 'Datenabdeckung (niedrigstes Messgerät)'),
+    "f_wk_dl": ('Report', 'Bericht'),
+    "f_wk_run": ('running week, preliminary', 'laufende Woche, vorläufig'),
+    "f_wk_low": ('under 90 %, no verdict for at least one meter', 'unter 90 %, für mindestens ein Messgerät kein Urteil'),
+    "f_wk_ok": ('complete', 'vollständig'),
+    "ts_back": ('Back', 'Zurück'),
+    "ts_fwd": ('Forward', 'Vor'),
+    "ts_live": ('Live', 'Live'),
+    "ts_follow": ('Live: moves on by itself. Newest reading {0}', 'Live: läuft von selbst weiter. Neuester Messwert {0}'),
+    "ts_paused": ('Stopped, view ends at {0}. Press Live to follow again.', 'Angehalten, Ansicht endet um {0}. Mit Live geht es weiter.'),
+    "ts_zoomed": ("Zoomed, stopped. Press Live to follow again.", "Vergrößert, angehalten. Mit Live geht es weiter."),
+    "ts_hint": ('Drag the curve left or right with the mouse, or use Back and Forward for earlier times. The chart then stops; press Live to follow the newest reading again.', 'Die Kurve mit der Maus nach links oder rechts ziehen, oder mit Zurück und Vor zu früheren Zeiten gehen. Das Diagramm hält dann an; mit Live folgt es wieder dem neuesten Messwert.'),
 }
 
 
