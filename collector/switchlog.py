@@ -8,7 +8,10 @@ switch times line up with the meter data.
   python switchlog.py --on lights           # devices that are already ON when you start
 
 While it runs:
-  k + Enter   kettle switched (on if it was off, off if it was on)
+  k1 + Enter  kettle switched ON      (explicit: use these, they cannot get swapped)
+  k0 + Enter  kettle switched OFF
+  k + Enter   kettle switched (toggle: on if it was off, off if it was on)
+  n 2204 wall left socket + Enter   free note (room, socket, anything) with the time
   x + Enter   the last line was a mistake (marked, not deleted)
   q + Enter   quit
 """
@@ -46,14 +49,16 @@ def run(devices: dict[str, str], already_on: set[str], out: Path, read=input, wr
         w = csv.writer(f)
         if new:
             w.writerow(["ts_utc", "local_time", "device", "action"])
-        write("Keys: " + "  ".join(f"{k}={n}" for k, n in devices.items()) + "  x=last line wrong  q=quit")
+        write("Keys: " + "  ".join(f"{k}={n}" for k, n in devices.items()) + "   add 1 = ON, 0 = OFF (e.g. k1, k0)"
+              "   n <text> = note   x = last line wrong   q = quit")
         write("Press the key + Enter at the moment you flip the switch.")
         while True:
             write("  now ON: " + (", ".join(n for n, on in state.items() if on) or "nothing"))
             try:
-                key = read("> ").strip().lower()
+                raw = read("> ").strip()
             except (EOFError, KeyboardInterrupt):
                 break
+            key = raw.lower()
             if key == "q":
                 break
             ts, local = now()
@@ -62,11 +67,21 @@ def run(devices: dict[str, str], already_on: set[str], out: Path, read=input, wr
                 f.flush()
                 write(f"{local}  marked the last line as wrong")
                 continue
+            if key.startswith("n ") and len(raw) > 2:
+                w.writerow([ts, local, "-", "note: " + raw[2:].strip()])
+                f.flush()
+                write(f"{local}  note saved")
+                continue
+            want = None
+            if len(key) >= 2 and key[-1] in "10+-" and key[:-1] in devices:
+                key, want = key[:-1], key[-1] in "1+"
             if key not in devices:
                 write(f"unknown key '{key}'")
                 continue
             name = devices[key]
-            state[name] = not state[name]
+            if want is not None and want == state[name]:
+                write(f"WARNING: {name} was already {'ON' if want else 'OFF'} in this log - written anyway, check the device")
+            state[name] = (not state[name]) if want is None else want
             action = "on" if state[name] else "off"
             w.writerow([ts, local, name, action])
             f.flush()

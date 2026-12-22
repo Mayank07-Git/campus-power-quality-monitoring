@@ -82,8 +82,42 @@ class LiveFile:
         self._mtime = None
         self.df = pd.DataFrame(columns=["meter_id", "plan", "ts_utc", "signal", "value"])
         self.created = None
+        self.hist: dict[str, pd.DataFrame] = {}       # meter -> 1-s readings seen since the start, last HIST_H hours
+        self._lock = threading.Lock()
+
+    HIST_H = 3                                        # bridges the time between the hourly files and the live file (~15 min)
+
+    def _remember(self) -> None:
+        """Keep the 1-s readings of earlier live files: the hourly files arrive up to an hour later, so without this
+        the 1-h chart has a hole between the last hourly file and the ~15 minutes of the live file."""
+        f = self.df[self.df["plan"] == "fast"]
+        for m, g in f.groupby("meter_id"):
+            wide = g.pivot_table(index="ts_utc", columns="signal", values="value", aggfunc="last").astype("float32")
+            old = self.hist.get(m)
+            if old is not None:
+                old = old[(old.index < wide.index[0]) & (old.index >= wide.index[-1] - pd.Timedelta(hours=self.HIST_H))]
+                wide = pd.concat([old, wide]) if len(old) else wide
+            self.hist[m] = wide
+
+    def history(self, meter: str, signals, start, end) -> pd.DataFrame:
+        """ts_utc, signal, value of one meter from the remembered readings (start/end: naive UTC)."""
+        w = self.hist.get(meter)
+        cols = [x for x in signals if w is not None and x in w.columns]
+        if not cols:
+            return pd.DataFrame(columns=["ts_utc", "signal", "value"])
+        w = w.loc[(w.index >= start) & (w.index < end), cols]
+        return w.rename_axis("ts_utc").reset_index().melt("ts_utc", var_name="signal", value_name="value").dropna()
+
+    def version(self):
+        """Changes whenever a new live file was read."""
+        self.load()
+        return self._mtime
 
     def load(self) -> pd.DataFrame:
+        with self._lock:                              # several viewers at once: read a new file only once
+            return self._load()
+
+    def _load(self) -> pd.DataFrame:
         if not self.path or not os.path.exists(self.path):
             return self.df
         m = os.path.getmtime(self.path)
@@ -111,6 +145,7 @@ class LiveFile:
         self.df = pd.DataFrame(rows, columns=["meter_id", "plan", "ts_utc", "signal", "value"])
         self.created = pd.Timestamp(meta.get("live_created_utc")).tz_convert(TZ) if meta.get("live_created_utc") else None
         self._mtime = m
+        self._remember()
         return self.df
 
     def fresh(self) -> pd.DataFrame:
@@ -340,12 +375,10 @@ class DataSource:
                        WHERE plan = 'fast' AND meter_id = ? AND signal IN (SELECT unnest(?))
                        AND ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc""",
                     [meter, list(signals), self.utc_naive(start), self.utc_naive(end)])
-        lv = self.live.fresh()
-        if not lv.empty:
-            add = lv[(lv.plan == "fast") & (lv.meter_id == meter) & lv.signal.isin(list(signals))
-                     & (lv.ts_utc >= self.utc_naive(start)) & (lv.ts_utc < self.utc_naive(end))]
+        if not self.live.fresh().empty:
+            add = self.live.history(meter, signals, pd.Timestamp(self.utc_naive(start)), pd.Timestamp(self.utc_naive(end)))
             if len(add):
-                df = pd.concat([df, add[["ts_utc", "signal", "value"]]]).drop_duplicates(["ts_utc", "signal"]).sort_values("ts_utc")
+                df = pd.concat([df, add]).drop_duplicates(["ts_utc", "signal"]).sort_values("ts_utc")
         df["t"] = self.to_local(df["ts_utc"])
         return df
 

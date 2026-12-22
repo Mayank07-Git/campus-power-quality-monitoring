@@ -71,3 +71,38 @@ def test_no_live_power_without_a_fresh_live_file(tmp_path):
     live = tmp_path / "campus_live.db"
     make_live(live, time.time() - 900, {m: 1000.0 for m in METERS}, created_age_s=900)
     assert DataSource(str(db), live_path=str(live)).live_power_kw() is None   # older than 5 min: not live
+
+
+def test_live_history_bridges_the_gap_between_live_files(tmp_path):
+    """Readings of an earlier live file stay available after a newer file no longer contains them."""
+    import os
+    db = tmp_path / "its.duckdb"
+    c = duckdb.connect(str(db))
+    c.execute("CREATE TABLE raw (ts_utc TIMESTAMP, meter_id VARCHAR, plan VARCHAR, signal VARCHAR, value DOUBLE)")
+    c.close()
+    live, now = tmp_path / "campus_live.db", time.time()
+    w = {m: 1000.0 for m in METERS}
+    make_live(live, now - 60, w)
+    os.utime(live, (now - 60, now - 60))
+    ds = DataSource(str(db), live_path=str(live))
+    v1 = ds.live.version()
+    live.unlink()
+    make_live(live, now - 5, w)
+    assert ds.live.version() != v1
+    t0 = dt.datetime.fromtimestamp(now, dt.timezone.utc)
+    s = ds.series_1s(["p_total_w"], "R3105", t0 - dt.timedelta(minutes=5), t0)
+    assert len(s) == 60 and s["t"].is_monotonic_increasing                # 30 s of each file, nothing twice
+
+
+def test_chart_back_forward_drag_and_live():
+    import app
+    last = dt.datetime(2026, 12, 22, 12, 0, tzinfo=app.TZ)
+    back = app.next_view_end(None, "ts-back", 1, last)
+    assert back.startswith("2026-12-22T11:30:00")
+    assert app.next_view_end(back, "ts-back", 1, last).startswith("2026-12-22T11:00:00")
+    assert app.next_view_end(back, "ts-fwd", 1, last) is None and app.next_view_end(back, "ts-live", 1, last) is None
+    rng = lambda a, b: {"xaxis.range[0]": f"2026-12-22 {a}", "xaxis.range[1]": f"2026-12-22 {b}"}
+    assert app.drag_result(rng("10:00:00", "11:01:00"), 1, last).startswith("2026-12-22T11:00:00")
+    assert app.drag_result(rng("11:10:00", "12:11:00"), 1, last) == "live"
+    assert app.drag_result(rng("10:00:00", "10:20:00"), 1, last) == "hold"
+    assert app.drag_result({"autosize": True}, 1, last) is None and app.drag_result(None, 1, last) is None

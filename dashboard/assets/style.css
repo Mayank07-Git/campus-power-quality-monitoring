@@ -113,9 +113,6 @@ table.t.center td:first-child, table.t.center th:first-child { text-align: cente
 .foot { max-width: 1440px; margin: 0 auto; padding: 8px 24px 28px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; font-size: 12px; color: var(--ink-3); }
 .foot { border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; }
 .foot-txt { display: flex; flex-direction: column; gap: 2px; } .foot-txt > div:first-child { font-weight: 600; color: var(--ink-2); }
-.foot-logo img { height: 56px; width: auto; background: transparent; }
-.foot-logo .logo-dark { display: none; }
-html[data-theme="dark"] .foot-logo .logo-light { display: none; } html[data-theme="dark"] .foot-logo .logo-dark { display: inline; }
 .controls { background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); padding: 16px; }
 
 /* stage 1 platform: sign-in, user, status page (phones), files */
@@ -179,3 +176,13 @@ table.t thead th { position: sticky; top: 0; z-index: 1; }
 .acts ol { margin: 4px 0 0; padding-left: 18px; }
 .ack-form textarea { color: var(--ink); background: var(--card); border: 1px solid var(--line-2); border-radius: 6px; padding: 6px 8px; font: inherit; }
 table.t tr.off td { background: var(--bad-bg); }
+
+/* TH Köln logo in the header, between the title and the buttons */
+.top-side { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; }
+.top-logo { height: 84px; width: auto; margin-left: 24px; }
+.top-side .top-right { flex-direction: column; align-items: flex-end; }
+@media (max-width: 1100px) { .top-logo { height: 60px; margin-left: 0; } }
+@media (max-width: 900px) { .top-side { justify-content: center; flex-wrap: wrap; } .top-side .top-right { align-items: center; } }
+
+/* meter detail: Back / Forward / Live above the time series */
+.ts-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
