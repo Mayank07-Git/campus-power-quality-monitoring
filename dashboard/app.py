@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import os
 import re
+import sys
 import threading
 import time
 
@@ -24,14 +25,16 @@ import auth
 import eventlog
 import floorplan
 import alerts as al
+import daily
+import devices
 import forecast as fc
 from data import HARMONIC_LIMITS, JANITZA, METERS, PENDING, TZ, DataSource, pick_week
 from i18n import t
 
 # Pages rebuilt only on navigation, not by the 60-s timer: they hold dropdowns (a rebuild resets them)
 # or slow tables. A page still waiting for a slow result keeps refreshing until it is there.
-NO_TICK = ("/meter", "/plan", "/pq", "/admin", "/forecast", "/files")
-SLOW_KEY = {"/pq": "en50160", "/admin": ("health", 14)}
+NO_TICK = ("/nilm", "/meter", "/plan", "/pq", "/admin", "/forecast", "/files")
+SLOW_KEY = {"/nilm": "nilm_daily", "/pq": "en50160", "/admin": ("health", 14)}
 TXT = {
     "preparing": {"en": "This table is being calculated in the background (a few minutes after a restart). "
                         "The page fills in by itself.",
@@ -434,6 +437,12 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
     def meter_body(meter, rng, group, lang, theme):
         set_theme(theme)
         return meter_detail_body(ds, lang, meter or METERS[0], rng or "1h", group or "p")
+
+    @app.callback(Output("nilm-body", "children"), Input("nilm-day", "date"), State("lang", "data"), State("theme", "data"),
+                  prevent_initial_call=True)
+    def nilm_day(day, lang, theme):
+        set_theme(theme)
+        return nilm_day_body(day, lang or "en")
 
     @app.callback(Output("ov-chart", "figure"), Input("ov-phase", "value"), State("lang", "data"), State("theme", "data"))
     def ov_chart(which, lang, theme):
@@ -1169,6 +1178,7 @@ def page_pq(ds: DataSource, lang: str):
         out.append(card(t(lang, "events"), [table(ev) if len(ev) else html.Div(t(lang, "no_events"), className="empty")]))
 
     out.append(html.H2(t(lang, "pq_part2"), className="part"))
+    out += kpi_cards(ds, lang)
     e = ds.energy_per_day()
     fe = fig_base(320)
     if len(e):
@@ -1204,19 +1214,169 @@ def page_pq(ds: DataSource, lang: str):
     return out
 
 
+STATUS_CLS = {"normal": "v-PASS", "watch": "v-WATCH", "check": "v-FAIL", "learning": "v-NO_DATA", "gone": "v-WATCH"}
+
+
+def grid_table(lang: str, head, rows):
+    """Centered table; head = i18n keys."""
+    return html.Div(className="scroll", children=html.Table(className="t center", children=[
+        html.Thead(html.Tr([html.Th(t(lang, h)) for h in head])), html.Tbody([html.Tr([html.Td(x) for x in y]) for y in rows])]))
+
+
+def badge(lang: str, status: str):
+    return html.Span(t(lang, "mt_" + status), className="verdict " + STATUS_CLS[status])
+
+
+def nilm_fig(runs: pd.DataFrame, lang: str, start, end):
+    """One row per meter, one line per run, coloured by guessed load type."""
+    c = pal()
+    col = {"heater": c["today"], "lights": c["l3"], "projector": c["ink"]}
+    f = fig_base(330)
+    row = {m: len(METERS) - 1 - i for i, m in enumerate(METERS)}
+    shift = {"heater": 0.22, "lights": 0.0, "projector": -0.22}       # types side by side, not on top of each other
+    for typ in ("heater", "lights", "projector"):
+        x, y, tip = [], [], []
+        for r in runs[runs["type"] == typ].itertuples():
+            yy = row[r.meter] + shift[typ]
+            txt = f"{r.meter} {r.phases} · {t(lang, 'nl_' + typ)} · {fmt(r.w, 0, lang=lang)} W · {fmt(r.minutes, 1, lang=lang)} min"
+            x += [r.on, r.off, None]
+            y += [yy, yy, None]
+            tip += [txt, txt, ""]
+        f.add_scatter(x=x, y=y, mode="lines+markers", name=t(lang, "nl_" + typ), line=dict(color=col[typ], width=5),
+                      marker=dict(size=8, color=col[typ], symbol="square"), text=tip, hovertemplate="%{text}<extra></extra>")
+    time_axis(f, lang, start, end)
+    f.update_xaxes(range=[start, end])
+    f.update_yaxes(tickmode="array", tickvals=list(row.values()), ticktext=list(row), range=[-0.6, len(METERS) - 0.4])
+    f.update_layout(hovermode="closest")
+    return f
+
+
+def repeat_fig(loads: list[dict], lang: str):
+    """Run time per day of every repeating load, with its normal range as a band."""
+    f = fig_base(320)
+    cols = METER_COLORS[getattr(_THEME, "v", "light")]
+    for k, x in enumerate(loads):
+        d, p, col = x["daily"], x["parts"]["sec"], cols[k % len(cols)]
+        name = f"{x['meter']} {x['phases']}"
+        days = [pd.Timestamp(v) for v in d.index]
+        if p["low"] is not None:
+            f.add_scatter(x=[days[0], days[-1], days[-1], days[0]], y=[p["low"], p["low"], p["high"], p["high"]], mode="lines",
+                          line=dict(width=0), fill="toself", fillcolor=col, opacity=0.13, hoverinfo="skip", showlegend=False, legendgroup=name)
+        f.add_scatter(x=days, y=d["sec"], mode="lines+markers", name=name, legendgroup=name, line=dict(color=col, width=2),
+                      marker=dict(size=7), hovertemplate="%{y:.0f} s<extra>" + name + "</extra>")
+    f.update_xaxes(title_text=t(lang, "ax_day"), tickformat="%d.%m.", hoverformat="%a %d.%m.%Y")
+    f.update_yaxes(title_text=t(lang, "mt_sec"), rangemode="tozero")
+    return f
+
+
+def maintenance_cards(ds: DataSource, lang: str) -> list:
+    F = lambda v, nd=0: fmt(v, nd, lang=lang)
+    runs = daily.all_runs()
+    done = daily.ready_days()
+    loads = daily.repeating_loads(runs, done[-1] if done else None)
+    rng = lambda p, nd=0: "–" if p["low"] is None else f"{F(p['low'], nd)}–{F(p['high'], nd)}"
+    rows = [(x["meter"], x["phases"], F(x["w"]), badge(lang, x["status"]), F(x["parts"]["sec"]["last"]), rng(x["parts"]["sec"]),
+             F(x["gap"], 1), F(x["runs"]), F(x["hours"], 1), f"{x['last']:%d.%m. %H:%M}") for x in loads]
+    out = [card(t(lang, "mt_loads"), [
+        grid_table(lang, ("nl_meter", "nl_phase", "nl_w", "mt_status", "mt_sec_last", "mt_sec_range", "mt_gap", "mt_runs", "mt_hours", "nl_last"), rows)
+        if rows else html.Div(t(lang, "mt_none"), className="empty")], why=t(lang, "mt_loads_why"))]
+    if rows:
+        out.append(card(t(lang, "mt_trend"), [graph(repeat_fig(loads, lang))], why=t(lang, "mt_trend_why")))
+    n = daily.night_use(ds.night_table())
+    rows = [(x["meter"], F(x["last"]), F(x["normal"]), "–" if x["high"] is None else F(x["high"]), badge(lang, x["status"]),
+             F(x["days_out"]) if x["days_out"] else "–") for x in n]
+    out.append(card(t(lang, "mt_night"), [grid_table(lang, ("nl_meter", "mt_night_last", "mt_night_normal", "mt_night_high", "mt_status", "mt_days_out"), rows)
+                                          if rows else html.Div(t(lang, "no_data"), className="empty")], why=t(lang, "mt_night_why")))
+    out.append(html.P(t(lang, "mt_rule"), className="why"))
+    return out
+
+
+def nilm_day_body(day, lang: str) -> list:
+    """Everything the analysis found on one day."""
+    res = daily.load_day(str(day)[:10]) if day else None
+    if not res:
+        return [html.Div(t(lang, "nl_no_day"), className="empty")]
+    F = lambda v, nd=0: fmt(v, nd, lang=lang)
+    d0 = pd.Timestamp(res["day"])
+    r = daily.all_runs([d0.date()])
+    out = []
+    low = [f"{m} {F(c * 100)} %" for m, c in res["cover"].items() if c < daily.MIN_COVER]
+    if low:
+        out.append(html.Div(t(lang, "nl_cover") + " " + ", ".join(low), className="empty"))
+    out.append(card(f"{t(lang, 'nl_time')} · {wd(d0, lang)} {d0:%d.%m.%Y}", [graph(nilm_fig(r, lang, d0, d0 + pd.Timedelta(days=1)))],
+                    why=t(lang, "nl_time_why")))
+    rows = []
+    for m in METERS:
+        for typ in devices.TYPES:
+            g = r[(r["meter"] == m) & (r["type"] == typ)]
+            n = res["steps"].get(m, {}).get(typ, 0)
+            if len(g) or n:
+                rows.append((m, t(lang, "nl_" + typ), F(n), F(len(g)), F(g["minutes"].sum()), F(g["kwh"].sum(), 2)))
+    out.append(card(t(lang, "nl_sum"), [grid_table(lang, ("nl_meter", "nl_type", "nl_steps", "nl_runs", "nl_on", "nl_kwh"), rows)], why=t(lang, "nl_sum_why")))
+    rows = [(x["meter"], x["phases"], F(x["w"]), F(x["times"]), x["last"][11:16]) for x in sorted(res["again"], key=lambda x: -x["times"])]
+    out.append(card(t(lang, "nl_again"), [grid_table(lang, ("nl_meter", "nl_phase", "nl_w", "nl_times", "nl_last"), rows) if rows
+                                          else html.Div(t(lang, "nl_again_none"), className="empty")], why=t(lang, "nl_again_why")))
+    sure = lambda x: "–" if x.type == "unknown" else t(lang, "nl_likely" if x.sure else "nl_possible")
+    rows = [(f"{x.on:%H:%M:%S}", f"{x.off:%H:%M:%S}", x.meter, x.phases, t(lang, "nl_" + x.type), sure(x), F(x.w), F(x.minutes, 1))
+            for x in r.sort_values("on").itertuples()]
+    out.append(card(t(lang, "nl_list"), [grid_table(lang, ("nl_from", "nl_to", "nl_meter", "nl_phase", "nl_type", "nl_guess", "nl_w", "nl_on"), rows)]))
+    return out
+
+
 def page_nilm(ds: DataSource, lang: str):
-    last = ds.last_time()
-    df = ds.series_1s(["p_l1_w", "p_l2_w", "p_l3_w", "q_l1_var"], "R3105", last - dt.timedelta(hours=2), last + dt.timedelta(minutes=1))
-    f = fig_base(340)
-    for s, g in df.groupby("signal"):
-        f.add_scatter(x=g["t"], y=g["value"], name=s, mode="lines",
-                      line=dict(color=phase_color(phase_of(s)), width=1.2, dash="dot" if s.startswith("q") else None))
-    time_axis(f, lang, last - dt.timedelta(hours=2), last + dt.timedelta(minutes=1))
-    f.update_yaxes(title_text="P (W) / Q (var)")
-    return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_nilm"), className="crumb"),
-                                                          html.H1(t(lang, "nilm_title"))])]),
-            html.P(t(lang, "nilm_text"), className="muted"),
-            card("R3105 · 1 s · last 2 h", [graph(f)])]
+    ds.nilm_update()                                     # only if a complete day has no result yet; runs in the background
+    out = [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_nilm"), className="crumb"),
+                                                         html.H1(t(lang, "nilm_title")),
+                                                         html.P(t(lang, "nilm_text"), className="intro")]),
+                                               html.Span(t(lang, "nl_chip"), className="status-chip")])]
+    done, todo = daily.ready_days(), len(daily.missing_days(ds.recorded_days()))
+    if todo:
+        out.append(html.Div(t(lang, "nl_todo").format(a=len(done), b=todo), className="empty"))
+    if done:
+        out += [html.H2(t(lang, "mt_part"), className="part"), *maintenance_cards(ds, lang),
+                html.H2(t(lang, "nl_part"), className="part"),
+                html.Div(className="nilm-day", children=[html.Label(t(lang, "nl_day"), htmlFor="nilm-day"), dcc.DatePickerSingle(id="nilm-day", date=str(done[-1]), min_date_allowed=str(done[0]),
+                                                                         max_date_allowed=str(done[-1]), display_format="DD.MM.YYYY", first_day_of_week=1)]),
+                html.Div(nilm_day_body(done[-1], lang), id="nilm-body", className="stack")]
+    m = devices.load_model()
+    out.append(html.H2(t(lang, "nl_part3"), className="part"))
+    if m and m.get("scores"):
+        q = m["scores"]
+        why = t(lang, "nl_model_why").format(a=q["place"][0], b=q["place"][1], c=q["day"][0], d=q["day"][1])
+        out.append(card(t(lang, "nl_model"), [
+            grid_table(lang, ("nl_true", "nl_heater", "nl_lights", "nl_projector"), [(t(lang, "nl_" + k), *v) for k, v in q["matrix"].items()]),
+            html.P(t(lang, "nl_model_note"), className="small")], why=why))
+    out.append(card(t(lang, "nl_how"), [html.Ol([html.Li(t(lang, k)) for k in ("nl_h1", "nl_h2", "nl_h3", "nl_h4", "nl_h5")],
+                                                className="why", style={"paddingLeft": "20px"})]))
+    return out
+
+
+def kpi_cards(ds: DataSource, lang: str) -> list:
+    """Energy KPIs per meter: last 7 complete days, change against the 7 days before."""
+    k = ds.energy_kpis()
+    if k is None or not len(k[0]):
+        return [card(t(lang, "kp_title"), [html.Div(t(lang, "kp_none"), className="empty")])]
+    now, before, end = k
+    F = lambda v, nd=0: fmt(v, nd, lang=lang)
+
+    def cell(m, key, nd=0):
+        v = now.loc[m].get(key)
+        o = before.loc[m].get(key) if m in before.index else None
+        if v is None or pd.isna(v) or o is None or pd.isna(o) or not o:
+            return F(v, nd)
+        d = round((v - o) / o * 100)
+        return [F(v, nd), html.Br(), html.Span(f"{'+' if d > 0 else '±' if d == 0 else ''}{F(d)} %", className="small")]
+
+    rows = []
+    for m in [*METERS, "all"]:
+        if m in now.index:
+            r = now.loc[m]
+            rows.append((t(lang, "kp_all") if m == "all" else m, cell(m, "kwh_work"), cell(m, "kwh_off"), cell(m, "base_w"), F(r["base_share"]),
+                         cell(m, "peak_kw", 1), f"{wd(r['peak_t'], lang)} {r['peak_t']:%H:%M}", F(r["load_factor"]), f"{r['phase']}: {F(r['phase_max'])}"))
+    a, b = end - dt.timedelta(days=7), end - dt.timedelta(days=1)
+    return [card(t(lang, "kp_title"), [grid_table(lang, ("nl_meter", "kp_work", "kp_off", "kp_base", "kp_share", "kp_peak", "kp_when", "kp_lf", "kp_phase"), rows),
+                                       html.Ul([html.Li(t(lang, x)) for x in ("kp_n1", "kp_n2", "kp_n3", "kp_n4")], className="why")],
+                 right=f"{a:%d.%m.}–{b:%d.%m.%Y}", why=t(lang, "kp_why"))]
 
 
 def forecast_cards(ds: DataSource, lang: str) -> list:
@@ -1819,6 +1979,16 @@ def open_users(path: str | None, host: str):
 
 
 # =============================================================================================
+def nightly(ds: DataSource, every_s: int = 1800):
+    """Look every 30 min for a day that is complete and not analysed yet. In practice it finds one shortly after 01:00."""
+    while True:
+        try:
+            ds.nilm_update()
+        except Exception as exc:                         # never stop the dashboard because of this
+            print(f"nilm nightly: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        time.sleep(every_s)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Campus Power Monitor dashboard")
     ap.add_argument("--db", required=True, help="its.duckdb written by the analysis package")
@@ -1831,7 +2001,9 @@ def main(argv=None):
     ap.add_argument("--debug", action="store_true")
     a = ap.parse_args(argv)
     users = open_users(a.users, a.host)
-    app = build_app(DataSource(a.db, a.analysis, a.live), users=users, files_dir=a.files)
+    ds = DataSource(a.db, a.analysis, a.live)
+    app = build_app(ds, users=users, files_dir=a.files)
+    threading.Thread(target=nightly, args=(ds,), name="nilm-nightly", daemon=True).start()
     print(f"Dashboard: http://{a.host}:{a.port}  (Ctrl+C to stop)")
     app.run(host=a.host, port=a.port, debug=a.debug)
 

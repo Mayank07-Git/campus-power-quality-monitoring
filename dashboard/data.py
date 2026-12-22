@@ -382,6 +382,67 @@ class DataSource:
         df["t"] = self.to_local(df["ts_utc"])
         return df
 
+    # ---- daily NILM analysis, maintenance, energy KPIs --------------------------------------
+    def recorded_days(self) -> list[dt.date]:
+        """Local days with 1-s data that are over (1 h of margin for the last hourly file)."""
+        def f():
+            last = self.db_last_time()
+            if last is None:
+                return []
+            r = self.q("SELECT DISTINCT date_trunc('hour', ts_utc) AS h FROM raw WHERE plan = 'fast' AND signal = 'p_l1_w'")
+            days = set(self.to_local(r["h"]).dt.date) if len(r) else set()
+            return sorted(d for d in days if (last - dt.timedelta(hours=1)).date() > d)
+        return self.cached("recorded_days", f, ttl=1800)
+
+    def seconds_of_day(self, meter: str, day: dt.date) -> pd.DataFrame:
+        """All signals the NILM needs, one row per second, index = local time without zone."""
+        import devices as dv
+        a = self.utc_naive(dt.datetime.combine(day, dt.time(0), TZ))
+        b = self.utc_naive(dt.datetime.combine(day + dt.timedelta(days=1), dt.time(0), TZ))
+        cols = ", ".join(f"max(value) FILTER (signal = '{s}')::FLOAT AS {s}" for s in dv.SIGNALS)
+        w = self.q(f"""SELECT date_trunc('second', ts_utc) AS ts_utc, {cols} FROM raw
+                       WHERE plan = 'fast' AND meter_id = ? AND ts_utc >= ? AND ts_utc < ?
+                       GROUP BY 1 ORDER BY 1""", [meter, a, b])
+        w.index = pd.DatetimeIndex(self.to_local(w["ts_utc"]).dt.tz_localize(None))
+        return w.drop(columns="ts_utc")
+
+    def nilm_update(self):
+        """Analyse all complete days that have no result yet (in the background, one job at a time)."""
+        import daily
+        return self.heavy("nilm_daily", lambda: daily.update(self.seconds_of_day, self.recorded_days(), METERS), ttl=1800, retry_after=600)
+
+    def night_table(self) -> pd.DataFrame:
+        """Mean power 01:00-05:00 per day and meter (W), nights with at least 3.5 h of data."""
+        def f():
+            df = self.q("""SELECT meter_id, ts_utc, avg FROM agg WHERE rate = '1min' AND signal = 'p_total_w'""")
+            t = self.to_local(df["ts_utc"])
+            df = df.assign(day=t.dt.date)[t.dt.hour.between(1, 4)]
+            g = df.groupby(["day", "meter_id"])["avg"].agg(["mean", "size"]).reset_index()
+            return g[g["size"] >= 210].pivot(index="day", columns="meter_id", values="mean").sort_index()
+        return self.cached("night_table", f, ttl=1800)
+
+    def energy_kpis(self) -> tuple[pd.DataFrame, pd.DataFrame, dt.date] | None:
+        """KPIs of the last 7 complete days and of the 7 days before, per meter and for all meters together."""
+        def f():
+            import daily
+            last = self.db_last_time()
+            if last is None:
+                return None
+            end = last.date()
+            df = self.q("""SELECT meter_id, ts_utc, signal, avg FROM agg WHERE rate = '1min' AND ts_utc >= ?
+                           AND signal IN ('p_total_w', 'p_l1_w', 'p_l2_w', 'p_l3_w')""",
+                        [self.utc_naive(dt.datetime.combine(end - dt.timedelta(days=14), dt.time(0), TZ))])
+            if df.empty:
+                return None
+            w = df.pivot_table(index=["meter_id", "ts_utc"], columns="signal", values="avg").reset_index()
+            w["t"] = self.to_local(w["ts_utc"]).dt.tz_localize(None)
+            w = w.drop(columns="ts_utc")
+            n = w.groupby("t")["meter_id"].transform("nunique")
+            tot = w[n == len(METERS)].drop(columns="meter_id").groupby("t").sum().reset_index().assign(meter_id="all")
+            w = pd.concat([w, tot], ignore_index=True)
+            return daily.energy_kpis(w, end), daily.energy_kpis(w, end - dt.timedelta(days=7)), end
+        return self.cached("energy_kpis", f, ttl=1800)
+
     def live_1min(self, signals, meters, after: dict) -> pd.DataFrame:
         """1-min avg/min/max from the live file, only for minutes after DuckDB's last minute of each meter."""
         lv = self.live.fresh()
