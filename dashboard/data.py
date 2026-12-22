@@ -82,8 +82,42 @@ class LiveFile:
         self._mtime = None
         self.df = pd.DataFrame(columns=["meter_id", "plan", "ts_utc", "signal", "value"])
         self.created = None
+        self.hist: dict[str, pd.DataFrame] = {}       # meter -> 1-s readings seen since the start, last HIST_H hours
+        self._lock = threading.Lock()
+
+    HIST_H = 3                                        # bridges the time between the hourly files and the live file (~15 min)
+
+    def _remember(self) -> None:
+        """Keep the 1-s readings of earlier live files: the hourly files arrive up to an hour later, so without this
+        the 1-h chart has a hole between the last hourly file and the ~15 minutes of the live file."""
+        f = self.df[self.df["plan"] == "fast"]
+        for m, g in f.groupby("meter_id"):
+            wide = g.pivot_table(index="ts_utc", columns="signal", values="value", aggfunc="last").astype("float32")
+            old = self.hist.get(m)
+            if old is not None:
+                old = old[(old.index < wide.index[0]) & (old.index >= wide.index[-1] - pd.Timedelta(hours=self.HIST_H))]
+                wide = pd.concat([old, wide]) if len(old) else wide
+            self.hist[m] = wide
+
+    def history(self, meter: str, signals, start, end) -> pd.DataFrame:
+        """ts_utc, signal, value of one meter from the remembered readings (start/end: naive UTC)."""
+        w = self.hist.get(meter)
+        cols = [x for x in signals if w is not None and x in w.columns]
+        if not cols:
+            return pd.DataFrame(columns=["ts_utc", "signal", "value"])
+        w = w.loc[(w.index >= start) & (w.index < end), cols]
+        return w.rename_axis("ts_utc").reset_index().melt("ts_utc", var_name="signal", value_name="value").dropna()
+
+    def version(self):
+        """Changes whenever a new live file was read."""
+        self.load()
+        return self._mtime
 
     def load(self) -> pd.DataFrame:
+        with self._lock:                              # several viewers at once: read a new file only once
+            return self._load()
+
+    def _load(self) -> pd.DataFrame:
         if not self.path or not os.path.exists(self.path):
             return self.df
         m = os.path.getmtime(self.path)
@@ -111,6 +145,7 @@ class LiveFile:
         self.df = pd.DataFrame(rows, columns=["meter_id", "plan", "ts_utc", "signal", "value"])
         self.created = pd.Timestamp(meta.get("live_created_utc")).tz_convert(TZ) if meta.get("live_created_utc") else None
         self._mtime = m
+        self._remember()
         return self.df
 
     def fresh(self) -> pd.DataFrame:
@@ -340,14 +375,73 @@ class DataSource:
                        WHERE plan = 'fast' AND meter_id = ? AND signal IN (SELECT unnest(?))
                        AND ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc""",
                     [meter, list(signals), self.utc_naive(start), self.utc_naive(end)])
-        lv = self.live.fresh()
-        if not lv.empty:
-            add = lv[(lv.plan == "fast") & (lv.meter_id == meter) & lv.signal.isin(list(signals))
-                     & (lv.ts_utc >= self.utc_naive(start)) & (lv.ts_utc < self.utc_naive(end))]
+        if not self.live.fresh().empty:
+            add = self.live.history(meter, signals, pd.Timestamp(self.utc_naive(start)), pd.Timestamp(self.utc_naive(end)))
             if len(add):
-                df = pd.concat([df, add[["ts_utc", "signal", "value"]]]).drop_duplicates(["ts_utc", "signal"]).sort_values("ts_utc")
+                df = pd.concat([df, add]).drop_duplicates(["ts_utc", "signal"]).sort_values("ts_utc")
         df["t"] = self.to_local(df["ts_utc"])
         return df
+
+    # ---- daily NILM analysis, maintenance, energy KPIs --------------------------------------
+    def recorded_days(self) -> list[dt.date]:
+        """Local days with 1-s data that are over (1 h of margin for the last hourly file)."""
+        def f():
+            last = self.db_last_time()
+            if last is None:
+                return []
+            r = self.q("SELECT DISTINCT date_trunc('hour', ts_utc) AS h FROM raw WHERE plan = 'fast' AND signal = 'p_l1_w'")
+            days = set(self.to_local(r["h"]).dt.date) if len(r) else set()
+            return sorted(d for d in days if (last - dt.timedelta(hours=1)).date() > d)
+        return self.cached("recorded_days", f, ttl=1800)
+
+    def seconds_of_day(self, meter: str, day: dt.date) -> pd.DataFrame:
+        """All signals the NILM needs, one row per second, index = local time without zone."""
+        import devices as dv
+        a = self.utc_naive(dt.datetime.combine(day, dt.time(0), TZ))
+        b = self.utc_naive(dt.datetime.combine(day + dt.timedelta(days=1), dt.time(0), TZ))
+        cols = ", ".join(f"max(value) FILTER (signal = '{s}')::FLOAT AS {s}" for s in dv.SIGNALS)
+        w = self.q(f"""SELECT date_trunc('second', ts_utc) AS ts_utc, {cols} FROM raw
+                       WHERE plan = 'fast' AND meter_id = ? AND ts_utc >= ? AND ts_utc < ?
+                       GROUP BY 1 ORDER BY 1""", [meter, a, b])
+        w.index = pd.DatetimeIndex(self.to_local(w["ts_utc"]).dt.tz_localize(None))
+        return w.drop(columns="ts_utc")
+
+    def nilm_update(self):
+        """Analyse all complete days that have no result yet (in the background, one job at a time)."""
+        import daily
+        return self.heavy("nilm_daily", lambda: daily.update(self.seconds_of_day, self.recorded_days(), METERS), ttl=1800, retry_after=600)
+
+    def night_table(self) -> pd.DataFrame:
+        """Mean power 01:00-05:00 per day and meter (W), nights with at least 3.5 h of data."""
+        def f():
+            df = self.q("""SELECT meter_id, ts_utc, avg FROM agg WHERE rate = '1min' AND signal = 'p_total_w'""")
+            t = self.to_local(df["ts_utc"])
+            df = df.assign(day=t.dt.date)[t.dt.hour.between(1, 4)]
+            g = df.groupby(["day", "meter_id"])["avg"].agg(["mean", "size"]).reset_index()
+            return g[g["size"] >= 210].pivot(index="day", columns="meter_id", values="mean").sort_index()
+        return self.cached("night_table", f, ttl=1800)
+
+    def energy_kpis(self) -> tuple[pd.DataFrame, pd.DataFrame, dt.date] | None:
+        """KPIs of the last 7 complete days and of the 7 days before, per meter and for all meters together."""
+        def f():
+            import daily
+            last = self.db_last_time()
+            if last is None:
+                return None
+            end = last.date()
+            df = self.q("""SELECT meter_id, ts_utc, signal, avg FROM agg WHERE rate = '1min' AND ts_utc >= ?
+                           AND signal IN ('p_total_w', 'p_l1_w', 'p_l2_w', 'p_l3_w')""",
+                        [self.utc_naive(dt.datetime.combine(end - dt.timedelta(days=14), dt.time(0), TZ))])
+            if df.empty:
+                return None
+            w = df.pivot_table(index=["meter_id", "ts_utc"], columns="signal", values="avg").reset_index()
+            w["t"] = self.to_local(w["ts_utc"]).dt.tz_localize(None)
+            w = w.drop(columns="ts_utc")
+            n = w.groupby("t")["meter_id"].transform("nunique")
+            tot = w[n == len(METERS)].drop(columns="meter_id").groupby("t").sum().reset_index().assign(meter_id="all")
+            w = pd.concat([w, tot], ignore_index=True)
+            return daily.energy_kpis(w, end), daily.energy_kpis(w, end - dt.timedelta(days=7)), end
+        return self.cached("energy_kpis", f, ttl=1800)
 
     def live_1min(self, signals, meters, after: dict) -> pd.DataFrame:
         """1-min avg/min/max from the live file, only for minutes after DuckDB's last minute of each meter."""

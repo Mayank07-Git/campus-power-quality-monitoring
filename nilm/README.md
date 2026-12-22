@@ -23,6 +23,19 @@ python -m pytest nilm                            # tests (28)
 - The rsync address and password for BLOND come from the data set's page on mediaTUM.
 - Downloaded data stays in `data/`, which git ignores.
 
-## Next
-- Event detection on our 1-s P and Q per phase.
-- Features, classification and regression on our labelled switching sessions (`collector/switchlog.py`).
+## Our own model
+- `lab_steps.csv`: all labelled switching steps from our lab days (22 Dec and 19 Nov 2026). Column `skip` = left out, with the reason.
+- `train.py`: synthetic variations, random forest, k-nearest neighbours, logistic regression, k-means, scores and confusion matrix.
+```
+pip install scikit-learn matplotlib
+python nilm/train.py
+```
+- Results: `results/scores.md`, `results/confusion_matrix.png`. The model for the dashboard is written to `dashboard/nilm_model.json`.
+- The Pi only reads this file. It needs no scikit-learn and does not train.
+
+## Daily analysis on the Pi
+- `dashboard/daily.py` analyses every complete day once and saves `state/nilm/YYYY-MM-DD.json`. New rules or a new model: all days are analysed again.
+- From these files the page makes the maintenance values (repeating loads, night use). Not real time on purpose.
+
+## New lab tests
+Add the labelled steps to `lab_steps.csv`, run `train.py`, look at the scores, then push. Never push a model without looking at the scores.
