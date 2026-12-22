@@ -2,6 +2,7 @@
 
 Runs the real Dash app against a small DuckDB with the analysis package's tables and a stand-in analysis package.
 """
+import re
 import datetime as dt
 import json
 import os
@@ -189,3 +190,28 @@ def test_local_mode_and_guard(env, tmp_path):
         dash_app.open_users(None, "0.0.0.0")                                # other devices never without login
     with pytest.raises(SystemExit):
         dash_app.open_users(str(tmp_path / "missing.json"), "127.0.0.1")
+
+
+def test_en50160_report_of_a_chosen_week(env):
+    """Reports and files lists every week; ?week= gives exactly that week, unknown weeks and bad dates are refused."""
+    app, ds, _tmp = env
+    e = app.server.test_client()
+    login(e, "elektro")
+    files = page(e, "/files")
+    weeks = sorted(set(re.findall(r"/report/en50160\.csv\?week=(\d{4}-\d{2}-\d{2})", files)))
+    assert weeks
+    for w in weeks:
+        rows = e.get(f"/report/en50160.csv?week={w}").get_data(as_text=True).splitlines()[1:]
+        assert rows and all(r.startswith(w) for r in rows)
+    assert e.get("/report/en50160.csv?week=2020-01-06").status_code == 404
+    assert e.get("/report/en50160.csv?week=2026-99-99").status_code == 400
+    assert e.get("/report/en50160.csv?week=../x").status_code == 400
+
+
+def test_meter_detail_opens_with_the_first_meter_and_a_filled_page(env):
+    """The start values must be real values: with no_update the browser never asks for the page body (blank page)."""
+    app, _ds, _tmp = env
+    key = next(k for k in app.callback_map if "md-meter.value" in k)
+    fn = app.callback_map[key]["callback"].__wrapped__
+    assert fn("md-meter", "") == ("R2115", "p", "1h")
+    assert fn("md-meter", "?m=R3236&sig=i") == ("R3236", "i", "6h")
