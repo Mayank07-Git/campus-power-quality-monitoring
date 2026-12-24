@@ -117,3 +117,14 @@ def test_today_is_not_analysed(tmp_path):
 def test_new_model_means_new_analysis(tmp_path, monkeypatch):
     daily.save(dict(day="2026-12-22", version="old", cover={}, steps={}, runs=[], again=[]))
     assert daily.missing_days([dt.date(2026, 12, 22)]) == [dt.date(2026, 12, 22)]
+
+
+def test_one_run_against_the_normal_range():
+    r = boiler([92, 91, 93, 92, 92, 91])
+    loads = daily.repeating_loads(r)
+    x = r.iloc[0].copy()
+    assert daily.run_in_range(x, loads) == "in"
+    x["minutes"] = 150 / 60
+    assert daily.run_in_range(x, loads) == "out"
+    x["meter"] = "R2115"
+    assert daily.run_in_range(x, loads) is None
