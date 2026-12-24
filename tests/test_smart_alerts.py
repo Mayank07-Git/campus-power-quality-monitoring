@@ -161,3 +161,27 @@ def test_acknowledge_shelve_undo_and_worse_level(tmp_path, monkeypatch):
     assert app.ack_state("R3236", "notice") is None                     # new episode, nothing acknowledged
     rep = app.alarm_frame("en", 1)
     assert "Acknowledged" in rep.columns and rep["Response time"].str.contains("min").any()
+
+
+def test_status_page_has_one_row_per_meter_with_readings(monkeypatch):
+    import app
+    devs = pd.DataFrame([dict(meter_id="R3236", signal="thd_i_l3_pct", direction="up", since=pd.Timestamp("2026-12-24 21:00"), minutes=95,
+                              value=42.0, expected=35.3, lo=30.0, hi=40.0)])
+    ok = dict(level="normal", hard=[], devs=devs.iloc[:0], causes=[])
+    st = dict(computed=pd.Timestamp("2026-12-24 22:34"), devs=devs,
+              status={m: ok for m in app.METERS} | {"R3236": dict(ok, level="notice", devs=devs)})
+
+    class DS:
+        def alert_state(self, wait=0): return st
+        def latest_minute(self): return pd.DataFrame({"p_total_w": [1040.0]}, index=["R3236"])
+        def last_seen(self): return pd.DataFrame({"t": [pd.Timestamp.now(tz=app.TZ)]}, index=["R3236"])
+        def meter_names(self): return {}
+
+    monkeypatch.setattr(app.auth, "current", lambda: {"user": "x", "role": "viewer"})
+    rows = app.alert_panel(DS(), "en", live=True)
+    txt = [str(r) for r in rows]
+    assert "R3236" in txt[0] and "42.0 %" in txt[0] and "30.0 % – 40.0 %" in txt[0] and "1.04" in txt[0]      # needs attention: first
+    assert sum("live-grid" in x for x in txt) == len(app.METERS)
+    assert not any("live-grid" in str(r) for r in app.alert_panel(DS(), "en"))                                # Overview stays short
+    st = app.PENDING
+    assert sum("live-grid" in str(r) for r in app.alert_panel(DS(), "en", live=True)) == len(app.METERS)      # readings do not wait

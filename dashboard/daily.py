@@ -183,6 +183,17 @@ def repeating_loads(runs: pd.DataFrame, today: dt.date | None = None) -> list[di
     return sorted(out, key=lambda x: (x["meter"], x["phases"]))
 
 
+def run_in_range(run, loads: list[dict]) -> str | None:
+    """Run time of one run against the normal range of its repeating load: in, out, learning. None = no known repeating load."""
+    sec = run.minutes * 60
+    for x in loads:
+        same = x["meter"] == run.meter and x["phases"] == run.phases and abs(run.w - x["w"]) <= 0.08 * x["w"]
+        if run.type == "heater" and same and 0.6 * x["sec"] <= sec <= 900:
+            p = x["parts"]["sec"]
+            return "learning" if p["low"] is None else "in" if p["low"] <= sec <= p["high"] else "out"
+    return None
+
+
 def night_use(night: pd.DataFrame) -> list[dict]:
     """night: index day, one column per meter, W. Only a rise is reported: lower use at night is no fault."""
     out = []

@@ -397,9 +397,9 @@ def build_app(ds: DataSource, users: "auth.Users | None" = None, files_dir: str 
         return None, ver + 1
 
     @app.callback(Output("alert-panel", "children"), Input("ack-ver", "data"), State("ack-open", "data"),
-                  State("lang", "data"), prevent_initial_call=True)
-    def ack_refresh(_v, open_m, lang):
-        return alert_panel(ds, lang or "en", open_m)
+                  State("lang", "data"), State("url", "pathname"), prevent_initial_call=True)
+    def ack_refresh(_v, open_m, lang, path):
+        return alert_panel(ds, lang or "en", open_m, live=(path or "").startswith("/status"))
 
     last_pages = {}                                   # (path, lang) -> last good page, shown while the DB is busy
 
@@ -615,13 +615,13 @@ def fmt_sig(signal: str, v: float, lang: str) -> str:
     return f"{fmt(v, 1, lang=lang)} {unit}"
 
 
-def status_lines(info: dict, lang: str) -> list:
-    """Readable lines for one meter's status: deviating signals, hard limits, likely cause."""
+def status_lines(info: dict, lang: str, devs: bool = True) -> list:
+    """Readable lines for one meter's status: hard limits, deviating signals (devs), likely cause."""
     out = []
     for h in info["hard"]:
         k, *arg = h.split(":")
         out.append(t(lang, k).format(*arg))
-    for r in info["devs"].itertuples():
+    for r in info["devs"].itertuples() if devs else []:
         out.append(t(lang, "dev_line").format(sig=SIG_LABEL.get(r.signal, r.signal),
                                               dir=t(lang, "dev_up" if r.direction == "up" else "dev_down"),
                                               since=f"{pd.Timestamp(r.since):%H:%M}", val=fmt_sig(r.signal, r.value, lang),
@@ -674,14 +674,53 @@ def action_steps(info: dict) -> list[str]:
     return list(dict.fromkeys(keys)) or ["act_default"]
 
 
-def alert_row(m: str, info: dict, lang: str, me: dict, open_m: str | None):
+def live_values(ds: DataSource, lang: str) -> dict:
+    """Meter -> small grid with its readings (mean of the last 60 s), for the rows of the Status page."""
+    lm, seen, names = ds.latest_minute(), ds.last_seen(), ds.meter_names()
+    now = pd.Timestamp.now(tz=TZ)
+    F = lambda v, nd=0: fmt(v, nd, lang=lang)
+    out = {}
+    for m in METERS:
+        row = lm.loc[m] if m in lm.index else pd.Series(dtype=float)
+        g = lambda s: row.get(s) if s in row.index else None
+        seen_t = seen.loc[m, "t"] if m in seen.index else None
+        on = seen_t is not None and (now - seen_t).total_seconds() < 300
+        p = g("p_total_w")
+        last = f"{seen_t:%H:%M:%S}" if seen_t is not None else "–"
+        cells = [(t(lang, "col_ptot"), html.B(F(p / 1000, 2) if p is not None else "–")),
+                 ("P L1 / L2 / L3 (W)", f"{F(g('p_l1_w'))} / {F(g('p_l2_w'))} / {F(g('p_l3_w'))}"),
+                 ("U L1-N (V)", F(g("u_l1n_v"), 1)), ("f (Hz)", F(g("f_hz"), 2)),
+                 (t(lang, "col_pf"), F(power_factor(g("p_l1_w"), g("s_l1_va")), 2)), ("THD-I L1 (%)", F(g("thd_i_l1_pct"), 1)),
+                 (t(lang, "col_last"), last if on else f"{last} · {t(lang, 'st_offline')}")]
+        out[m] = {"place": f"{JANITZA[m]} · {meter_name(names, m, lang)}",
+                  "grid": html.Div([html.Div([html.Span(k), html.Div(v)]) for k, v in cells], className="live-grid" + ("" if on else " off"))}
+    return out
+
+
+def dev_table(devs: pd.DataFrame, lang: str):
+    """Signals of one meter outside their normal band, with the band."""
+    head = [html.Th(t(lang, k)) for k in ("sa_signal", "sa_dir", "sa_since", "sa_dur", "sa_now", "sa_exp", "sa_band")]
+    body = [html.Tr([html.Td(x) for x in (SIG_LABEL.get(r.signal, r.signal), t(lang, "dev_up" if r.direction == "up" else "dev_down"),
+                                          f"{pd.Timestamp(r.since):%H:%M}", f"{r.minutes} min", html.B(fmt_sig(r.signal, r.value, lang)),
+                                          fmt_sig(r.signal, r.expected, lang),
+                                          f"{fmt_sig(r.signal, r.lo, lang)} – {fmt_sig(r.signal, r.hi, lang)}")]) for r in devs.itertuples()]
+    return html.Div(className="scroll", children=html.Table(className="t center", children=[html.Thead(html.Tr(head)), html.Tbody(body)]))
+
+
+def alert_row(m: str, info: dict | None, lang: str, me: dict, open_m: str | None, live: dict | None = None):
+    """One meter. live (Status page): its readings and the table of deviating signals are shown in the same row."""
+    if info is None:                                      # alerts still being computed: the readings are there at once
+        return html.Div(className="alert-row", children=[
+            html.Div([html.Span([html.Span(m, className="mono"), html.Span(live["place"], className="place")])], className="alert-head"), live["grid"]])
     level = info["level"]
-    lines = status_lines(info, lang)
+    lines = status_lines(info, lang, devs=live is None)
     st = ack_state(m, level)
     may = me["role"] in auth.ACK_ROLES
     cls = "alert-row" + (" acked" if st else (" open" if level in ACTIVE else ""))
-    kids = [html.Div([html.Span(m, className="mono"), html.Span(t(lang, "lvl_" + level), className=LEVEL_CHIP[level])],
-                     className="alert-head"),
+    name = [html.Span(m, className="mono")] + ([html.Span(live["place"], className="place")] if live else [])
+    kids = [html.Div([html.Span(name), html.Span(t(lang, "lvl_" + level), className=LEVEL_CHIP[level])], className="alert-head"),
+            live["grid"] if live else None,
+            dev_table(info["devs"], lang) if live and len(info["devs"]) else None,
             html.Ul([html.Li(x) for x in lines], className="small") if lines else None]
     if level not in ACTIVE:
         return html.Div(className=cls, children=kids)
@@ -718,13 +757,18 @@ def alert_row(m: str, info: dict, lang: str, me: dict, open_m: str | None):
     return html.Div(className=cls, children=kids)
 
 
-def alert_panel(ds: DataSource, lang: str, open_m: str | None = None):
+def alert_panel(ds: DataSource, lang: str, open_m: str | None = None, live: bool = False):
+    """One row per meter, worst first. live=True (Status page): with readings and deviating signals in the row."""
     st = ds.alert_state(wait=3.0)
+    vals = live_values(ds, lang) if live else {}
     if st is PENDING or not st:
-        return [html.Div(tx(lang, "preparing"), className="empty")]
+        return [alert_row(m, None, lang, {}, None, v) for m, v in vals.items()] + [html.Div(tx(lang, "preparing"), className="empty")]
     me = auth.current()
-    rows = [alert_row(m, info, lang, me, open_m)
+    rows = [alert_row(m, info, lang, me, open_m, vals.get(m))
             for m, info in sorted(st["status"].items(), key=lambda kv: (al.LEVEL_ORDER[kv[1]["level"]], kv[0]))]
+    learning = [m for m, i in st["status"].items() if i["level"] == "learning"] if live else []
+    if learning:
+        rows.append(html.P(t(lang, "sa_learning").format(", ".join(learning), al.MIN_DAYS), className="small"))
     return rows + [html.P(t(lang, "alert_computed").format(f"{st['computed']:%H:%M}"), className="small")]
 
 
@@ -1317,9 +1361,15 @@ def nilm_day_body(day, lang: str) -> list:
     out.append(card(t(lang, "nl_again"), [grid_table(lang, ("nl_meter", "nl_phase", "nl_w", "nl_times", "nl_last"), rows) if rows
                                           else html.Div(t(lang, "nl_again_none"), className="empty")], why=t(lang, "nl_again_why")))
     sure = lambda x: "–" if x.type == "unknown" else t(lang, "nl_likely" if x.sure else "nl_possible")
-    rows = [(f"{x.on:%H:%M:%S}", f"{x.off:%H:%M:%S}", x.meter, x.phases, t(lang, "nl_" + x.type), sure(x), F(x.w), F(x.minutes, 1))
+    loads = daily.repeating_loads(daily.all_runs())
+
+    def in_range(x):
+        k = daily.run_in_range(x, loads)
+        return "–" if k is None else html.Span(t(lang, "nl_rg_" + k), className="verdict " + {"in": "v-PASS", "out": "v-WATCH", "learning": "v-NO_DATA"}[k])
+
+    rows = [(f"{x.on:%H:%M:%S}", f"{x.off:%H:%M:%S}", x.meter, x.phases, t(lang, "nl_" + x.type), sure(x), F(x.w), F(x.minutes, 1), in_range(x))
             for x in r.sort_values("on").itertuples()]
-    out.append(card(t(lang, "nl_list"), [grid_table(lang, ("nl_from", "nl_to", "nl_meter", "nl_phase", "nl_type", "nl_guess", "nl_w", "nl_on"), rows)]))
+    out.append(card(t(lang, "nl_list"), [grid_table(lang, ("nl_from", "nl_to", "nl_meter", "nl_phase", "nl_type", "nl_guess", "nl_w", "nl_on", "nl_range"), rows)], why=t(lang, "nl_list_why")))
     return out
 
 
@@ -1799,35 +1849,8 @@ def install_files(server, ds: DataSource, files_dir: str | None):
         return Response(html_out, mimetype="text/html")
 
 
-def live_readings_card(ds: DataSource, lang: str, online: list | None = None):
-    """One table row per meter, mean of the last 60 s (the curves are on Meter detail)."""
-    lm = ds.latest_minute()
-    seen = ds.last_seen()
-    names = ds.meter_names()
-    F = lambda v, nd=0: fmt(v, nd, lang=lang)
-    head = html.Tr([html.Th(t(lang, "col_meter")), html.Th(t(lang, "col_loc")), html.Th(t(lang, "col_ptot")),
-                    html.Th("P L1 / L2 / L3 (W)"), html.Th("U L1-N (V)"), html.Th("f (Hz)"), html.Th(t(lang, "col_pf")),
-                    html.Th("THD-I L1 (%)"), html.Th(t(lang, "col_last"))])
-    rows = []
-    for m in METERS:
-        row = lm.loc[m] if m in lm.index else pd.Series(dtype=float)
-        g = lambda s: row.get(s) if s in row.index else None
-        seen_t = seen.loc[m, "t"] if m in seen.index else None
-        rows.append(html.Tr([html.Td(m, className="mono"), html.Td(f"{JANITZA[m]} · {meter_name(names, m, lang)}"),
-                             html.Td(html.B(F((g("p_total_w") or 0) / 1000, 2))),
-                             html.Td(f"{F(g('p_l1_w'))} / {F(g('p_l2_w'))} / {F(g('p_l3_w'))}"),
-                             html.Td(F(g("u_l1n_v"), 1)), html.Td(F(g("f_hz"), 2)),
-                             html.Td(F(power_factor(g("p_l1_w"), g("s_l1_va")), 2)), html.Td(F(g("thd_i_l1_pct"), 1)),
-                             html.Td((f"{seen_t:%H:%M:%S}" if seen_t is not None else "–") +
-                                     ("" if online is None or m in online else f" · {t(lang, 'st_offline')}"))],
-                            className="" if online is None or m in online else "off"))
-    return card(t(lang, "meters_now"), [html.Div(className="scroll", children=html.Table(
-        className="t", children=[html.Thead(head), html.Tbody(rows)]))], why=t(lang, "live_why"))
-
-
 def page_status(ds: DataSource, lang: str):
     """One column, big numbers: for phones (IT, electricians)."""
-    lm = ds.latest_minute()
     seen = ds.last_seen()
     now = pd.Timestamp.now(tz=TZ)
     live = ds.live_last()
@@ -1840,34 +1863,10 @@ def page_status(ds: DataSource, lang: str):
                   (f"{t(lang, 'delay')}: {age:.1f} min" if age is not None else t(lang, "no_live")))])
     return [html.Div(className="row", children=[html.Div([html.Nav("Campus › " + t(lang, "nav_status"), className="crumb"),
                                                           html.H1(t(lang, "st_title"))])]),
-            head, card(t(lang, "attention"), [html.Div(id="alert-panel", className="alert-list", children=alert_panel(ds, lang))],
-                       why=t(lang, "alerts_why")),
-            live_readings_card(ds, lang, online), html.P(t(lang, "st_note"), className="small"),
-            smart_alert_card(ds, lang), alert_feedback_card(lang)]
-
-
-def smart_alert_card(ds: DataSource, lang: str):
-    """All signals outside their normal band right now, with the band, for the Status page."""
-    st = ds.alert_state(wait=3.0)
-    if st is PENDING or not st:
-        return card(t(lang, "sa_title"), [html.Div(tx(lang, "preparing"), className="empty")])
-    d = st["devs"]
-    body = []
-    for r in d.itertuples() if len(d) else []:
-        body.append(html.Tr([html.Td(r.meter_id, className="mono"), html.Td(SIG_LABEL.get(r.signal, r.signal)),
-                             html.Td(t(lang, "dev_up" if r.direction == "up" else "dev_down")),
-                             html.Td(f"{pd.Timestamp(r.since):%H:%M}"), html.Td(f"{r.minutes} min"),
-                             html.Td(fmt_sig(r.signal, r.value, lang)), html.Td(fmt_sig(r.signal, r.expected, lang)),
-                             html.Td(f"{fmt_sig(r.signal, r.lo, lang)} – {fmt_sig(r.signal, r.hi, lang)}")]))
-    head = html.Tr([html.Th(t(lang, "col_meter")), html.Th(t(lang, "sa_signal")), html.Th(t(lang, "sa_dir")), html.Th(t(lang, "sa_since")),
-                    html.Th(t(lang, "sa_dur")), html.Th(t(lang, "sa_now")), html.Th(t(lang, "sa_exp")), html.Th(t(lang, "sa_band"))])
-    learning = [m for m, i in st["status"].items() if i["level"] == "learning"]
-    parts = [html.Div(className="scroll", children=html.Table(className="t", children=[html.Thead(head), html.Tbody(body)]))
-             if body else html.Div(t(lang, "sa_none"), className="empty")]
-    if learning:
-        parts.append(html.P(t(lang, "sa_learning").format(", ".join(learning), al.MIN_DAYS), className="small"))
-    return card(t(lang, "sa_title"), parts, right=t(lang, "alert_computed").format(f"{st['computed']:%H:%M}"),
-                why=t(lang, "sa_why").format(days=al.HISTORY_DAYS, k=int(al.K), mins=al.MIN_MINUTES))
+            head, card(t(lang, "st_card"), [html.Div(id="alert-panel", className="alert-list", children=alert_panel(ds, lang, live=True)),
+                                            html.P(t(lang, "sa_why").format(days=al.HISTORY_DAYS, k=int(al.K), mins=al.MIN_MINUTES), className="small"),
+                                            html.P(t(lang, "st_note"), className="small")], why=t(lang, "st_card_why")),
+            alert_feedback_card(lang)]
 
 
 def files_days_table(ds: DataSource, lang: str, files_dir: str | None, role: str, fmt_: str):
