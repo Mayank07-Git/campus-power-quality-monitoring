@@ -104,13 +104,13 @@ def test_deviation_started_before_midnight_keeps_real_start():
     assert len(d) == 1 and d["since"].iloc[0] == t[0] and d["minutes"].iloc[0] == 40
 
 
-def hourly(days=40):
+def hourly(days=40, trend=0.1):
     rows = []
     for k in range(1, days + 1):
         d = DAY - dt.timedelta(days=k)
         for h in range(24):
             kwh = (20 if 8 <= h < 18 else 6) if al.day_type(d) == "work" else 5
-            rows.append((d, h, kwh + 0.1 * k))
+            rows.append((d, h, kwh + trend * k))
     return pd.DataFrame(rows, columns=["date", "hour", "kwh"])
 
 
@@ -118,10 +118,13 @@ def test_forecast_baselines_learn_from_history():
     wide = fc.hourly_table(hourly())
     a = fc.baseline_a(wide, DAY)
     mean, std, n = fc.baseline_b(wide, DAY)
-    assert a is not None and abs(a[12] - 20.7) < 1e-9                  # same weekday last week, 12:00
-    assert n == al.HISTORY_DAYS and 20 < mean[12] < 22 and 5 < mean[3] < 8
-    bt = fc.backtest(wide)
-    assert len(bt) == 7 and bt["b_err_pct"].abs().max() < 25          # the test data has a trend of 2.4 kWh per day
+    assert fc.day_a(wide, DAY) == dt.date(2026, 12, 16)                # 6 Jan is a block week, 23 and 30 Dec too quiet
+    assert a is not None and abs(a[12] - wide.loc[dt.date(2026, 12, 16), 12]) < 1e-9
+    used, k = fc.days_b(wide, DAY)
+    assert n == al.HISTORY_DAYS and k == "lecture" and used[:3] == [dt.date(2027, 1, 12), dt.date(2027, 1, 11), dt.date(2026, 12, 18)]
+    assert abs(mean[12] - wide.loc[used, 12].mean()) < 1e-9
+    bt = fc.backtest(fc.hourly_table(hourly(trend=0.0)))
+    assert len(bt) == 7 and bt["b_err_pct"].abs().max() < 1e-6        # the same every day: the forecast must be exact
 
 
 def test_thd_at_low_current_does_not_count():
@@ -185,3 +188,26 @@ def test_status_page_has_one_row_per_meter_with_readings(monkeypatch):
     assert not any("live-grid" in str(r) for r in app.alert_panel(DS(), "en"))                                # Overview stays short
     st = app.PENDING
     assert sum("live-grid" in str(r) for r in app.alert_panel(DS(), "en", live=True)) == len(app.METERS)      # readings do not wait
+
+
+def test_calendar_kinds():
+    from campus_calendar import kind
+    K = {(2026, 12, 18): "lecture", (2026, 12, 20): "off", (2026, 12, 22): "quiet", (2026, 12, 24): "closed", (2026, 12, 27): "closed",
+         (2027, 1, 2): "off", (2027, 1, 5): "quiet", (2027, 1, 11): "lecture", (2027, 2, 3): "exam", (2027, 2, 6): "off",
+         (2027, 3, 1): "quiet", (2027, 3, 26): "closed"}
+    assert {k: kind(dt.date(*k)) for k in K} == K
+
+
+def test_forecast_compares_only_days_of_the_same_kind():
+    """Daily energy as measured on the Pi, 17 to 23 Dec 2026, spread evenly over the day."""
+    kwh = {17: 399, 18: 290, 19: 166, 20: 117, 21: 254, 22: 240, 23: 198, 24: 103}
+    lect = {dt.date(2026, 12, d): v for d, v in {9: 391, 10: 377, 11: 287, 14: 423, 15: 409, 16: 391}.items()}
+    days = lect | {dt.date(2026, 12, d): v for d, v in kwh.items()}
+    wide = pd.DataFrame({h: {d: v / 24 for d, v in days.items()} for h in range(24)}).sort_index()
+    D = lambda d: dt.date(2026, 12, d)
+    assert fc.days_b(wide, D(21))[1] == "lecture"                        # first quiet day: nothing better known
+    assert fc.days_b(wide, D(22)) == ([D(21)], "quiet")
+    assert abs(fc.baseline_b(wide, D(23))[0].sum() - 247) < 0.01          # was 356 kWh before, 198 were used
+    assert fc.baseline_a(wide, D(25)) is None                             # no longer a copy of Friday, a lecture day
+    assert abs(fc.baseline_b(wide, D(25))[0].sum() - 103) < 0.01
+    assert fc.baseline_a(wide, D(18)).sum() - 287 < 0.01

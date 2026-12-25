@@ -1,10 +1,10 @@
-"""Next-day energy forecast from historical demand (no weather yet).
+"""Next-day energy forecast from our own past demand. No trained model, no weather yet.
 
-Two baselines, both learned only from past hourly energy:
-A  same weekday last week: tomorrow 10:00 = the value 7 days earlier at 10:00.
-B  hour-of-day profile:     tomorrow 10:00 = mean of 10:00 on the last 10 comparable days
-                            (same day type: working day or weekend/holiday), with the standard deviation as uncertainty.
-A model (gradient boosting with calendar and temperature) only counts if it beats both in the backtest.
+Two baselines, both learned only from past hourly energy. They only use days of the same kind (campus_calendar.py:
+lecture day, day without regular lectures, exam day, weekend, building closed):
+A  same weekday: tomorrow 10:00 = 10:00 on the latest same weekday of the same kind, at most 4 weeks ago.
+B  hour profile: tomorrow 10:00 = mean of 10:00 on the last 10 days of the same kind, with the standard deviation.
+A model (LightGBM with calendar and temperature) only counts if it beats both in the backtest.
 """
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ import datetime as dt
 import numpy as np
 import pandas as pd
 
-from alerts import HISTORY_DAYS, comparable_days
+from alerts import HISTORY_DAYS
+from campus_calendar import FALLBACK, kind
 
 
 def hourly_table(hourly: pd.DataFrame) -> pd.DataFrame:
@@ -27,14 +28,39 @@ def complete_days(wide: pd.DataFrame) -> list[dt.date]:
     return [d for d in wide.index if wide.loc[d].notna().sum() >= 23]
 
 
+MAX_WEEKS = 4         # baseline A looks back at most this far
+
+
+def day_a(wide: pd.DataFrame, day: dt.date) -> dt.date | None:
+    """The day baseline A copies: latest same weekday of the same kind."""
+    for w in range(1, MAX_WEEKS + 1):
+        prev = day - dt.timedelta(days=7 * w)
+        if prev in wide.index and kind(prev) == kind(day) and wide.loc[prev].notna().sum() >= 23:
+            return prev
+    return None
+
+
 def baseline_a(wide: pd.DataFrame, day: dt.date) -> pd.Series | None:
-    prev = day - dt.timedelta(days=7)
-    return wide.loc[prev] if prev in wide.index and wide.loc[prev].notna().sum() >= 23 else None
+    prev = day_a(wide, day)
+    return None if prev is None else wide.loc[prev]
+
+
+def days_b(wide: pd.DataFrame, day: dt.date) -> tuple[list[dt.date], str]:
+    """The days baseline B averages, newest first, and their kind. Rare kinds start with a single day;
+    without any day of that kind the most similar kind is used (at least 3 days)."""
+    past = [d for d in complete_days(wide) if d < day]
+    k = kind(day)
+    same = sorted((d for d in past if kind(d) == k), reverse=True)[:HISTORY_DAYS]
+    if len(same) >= (1 if k in FALLBACK else 3):
+        return same, k
+    k = FALLBACK.get(k, k)
+    same = sorted((d for d in past if kind(d) == k), reverse=True)[:HISTORY_DAYS]
+    return (same if len(same) >= 3 else []), k
 
 
 def baseline_b(wide: pd.DataFrame, day: dt.date) -> tuple[pd.Series, pd.Series, int] | None:
-    days = comparable_days(complete_days(wide), day, HISTORY_DAYS)
-    if len(days) < 3:
+    days, _ = days_b(wide, day)
+    if not days:
         return None
     sub = wide.loc[days]
     return sub.mean(), sub.std(ddof=0), len(days)

@@ -25,6 +25,7 @@ import auth
 import eventlog
 import floorplan
 import alerts as al
+import campus_calendar as cal
 import daily
 import devices
 import forecast as fc
@@ -1440,7 +1441,7 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
     tomorrow = today + dt.timedelta(days=1)
     hours = list(range(24))
     labels = [f"{h:02d}:00" for h in hours]
-    dt_lbl = lambda d: f"{wd(d, lang)} {d:%d.%m.%Y} · {t(lang, 'dt_' + al.day_type(d))}"
+    dt_lbl = lambda d: f"{wd(d, lang)} {d:%d.%m.%Y} · {t(lang, 'kind_' + cal.kind(d))}"
 
     def fc_fig(day, actual=None):
         f = fig_base(320)
@@ -1448,13 +1449,15 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
         a = fc.baseline_a(wide, day)
         if b is not None:
             mean, std, n = b
-            f.add_scatter(x=labels, y=(mean + std).values, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip")
-            f.add_scatter(x=labels, y=(mean - std).clip(lower=0).values, mode="lines", line=dict(width=0), fill="tonexty",
-                          fillcolor=c["bandfill"], name=t(lang, "fc_unc"), hoverinfo="skip")
-            f.add_scatter(x=labels, y=mean.values, name=t(lang, "fc_b").format(n=n), line=dict(color=c["today"], width=3),
+            if n >= 3:                                    # a spread needs a few days
+                f.add_scatter(x=labels, y=(mean + std).values, mode="lines", line=dict(width=0), showlegend=False, hoverinfo="skip")
+                f.add_scatter(x=labels, y=(mean - std).clip(lower=0).values, mode="lines", line=dict(width=0), fill="tonexty",
+                              fillcolor=c["bandfill"], name=t(lang, "fc_unc"), hoverinfo="skip")
+            f.add_scatter(x=labels, y=mean.values, name=t(lang, "fc_b").format(n=n, kind=t(lang, "kind_" + fc.days_b(wide, day)[1])),
+                          line=dict(color=c["today"], width=3),
                           hovertemplate="%{y:.1f} kWh<extra></extra>")
         if a is not None:
-            f.add_scatter(x=labels, y=a.values, name=t(lang, "fc_a"), line=dict(color=c["lastwk"], width=2),
+            f.add_scatter(x=labels, y=a.values, name=t(lang, "fc_a").format(day=f"{fc.day_a(wide, day):%d.%m.}"), line=dict(color=c["lastwk"], width=2),
                           hovertemplate="%{y:.1f} kWh<extra></extra>")
         if actual is not None and len(actual.dropna()):
             f.add_bar(x=labels, y=actual.values, name=t(lang, "fc_actual"), marker_color=c["ink3"], opacity=0.45,
@@ -1472,17 +1475,19 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
         tot.append(f"B: {F(b_sum)} kWh")
     if a_sum is not None:
         tot.append(f"A: {F(a_sum)} kWh")
+    else:
+        tot.append("A: " + t(lang, "fc_no_a"))
 
     bt = fc.backtest(wide)
     rows = []
     for r in bt.itertuples():
         pct = lambda v: "–" if pd.isna(v) else f"{'+' if round(v, 1) > 0 else ''}{F(0.0 if round(v, 1) == 0 else v, 1)} %"
-        rows.append(html.Tr([html.Td(f"{wd(r.date, lang)} {pd.Timestamp(r.date):%d.%m.}"), html.Td(t(lang, "dt_" + al.day_type(r.date))),
+        rows.append(html.Tr([html.Td(f"{wd(r.date, lang)} {pd.Timestamp(r.date):%d.%m.}"), html.Td(t(lang, "kind_" + cal.kind(pd.Timestamp(r.date).date()))),
                              html.Td(F(r.actual_kwh)), html.Td(F(r.a_kwh)), html.Td(pct(r.a_err_pct)),
                              html.Td(F(r.b_kwh)), html.Td(pct(r.b_err_pct))]))
     foot = []
     if len(bt):
-        mae = lambda col: "–" if bt[col].dropna().empty else f"{F(bt[col].abs().mean(), 1)} %"
+        mae = lambda col: "–" if bt[col].dropna().empty else f"{F(bt[col].abs().mean(), 1)} % ({bt[col].notna().sum()} {t(lang, 'fc_days_n')})"
         foot = [html.Tfoot(html.Tr([html.Td(t(lang, "fc_mean_abs")), html.Td(""), html.Td(""), html.Td(""), html.Td(mae("a_err_pct")),
                                     html.Td(""), html.Td(mae("b_err_pct"))]))]
     head = html.Tr([html.Th(t(lang, "col_date")), html.Th(t(lang, "fc_daytype")), html.Th(t(lang, "fc_actual") + " (kWh)"),
@@ -1491,10 +1496,15 @@ def forecast_cards(ds: DataSource, lang: str) -> list:
         html.Div(className="grid2 eq", children=[
             card(f"{t(lang, 'fc_tomorrow')} · {dt_lbl(tomorrow)}", [graph(f_tom)], right=" · ".join(tot), why=t(lang, "fc_tom_why")),
             card(f"{t(lang, 'fc_today')} · {dt_lbl(today)}", [graph(f_tod)], why=t(lang, "fc_today_why"))]),
-        card(t(lang, "fc_how"), [html.Ol([html.Li(t(lang, k)) for k in ("fc_s1", "fc_s2", "fc_s3", "fc_s4")],
-                                         className="why", style={"paddingLeft": "20px"})]),
+        card(t(lang, "fc_how"), [html.Ol([html.Li(t(lang, k)) for k in ("fc_s1", "fc_s2", "fc_s4")], className="why", style={"paddingLeft": "20px"}),
+                                 html.P([html.B(t(lang, "fc_next") + " "), t(lang, "fc_s3")], className="why")]),
         card(t(lang, "fc_bt"), [html.Div(className="scroll", children=html.Table(
             className="t center", children=[html.Thead(head), html.Tbody(rows)] + foot))], why=t(lang, "fc_bt_why")),
+        card(t(lang, "cal_title"), [
+            grid_table(lang, ("cal_from", "cal_to", "cal_what", "cal_kind"),
+                       [(f"{a:%d.%m.%Y}", f"{b:%d.%m.%Y}", t(lang, k), t(lang, "kind_" + x)) for a, b, x, k in cal.PERIODS]),
+            html.P([t(lang, "cal_src") + " ", html.A("TH Köln, Semesterplan WiSe 2026/27", href=cal.SOURCE, target="_blank")], className="small")],
+             why=t(lang, "cal_why")),
     ]
 
 
